@@ -29,10 +29,17 @@
   networking.nameservers = [ "192.168.12.80" "127.0.0.1" ];
   networking.enableIPv6 = true;
   networking.firewall.allowedTCPPorts = [ 53 80 443 2283 8085 8086 ];
-  networking.firewall.allowedUDPPorts = [ 53 ];
+  networking.firewall.allowedUDPPorts = [ 53 5353 ];
   networking.firewall.enable = true;
   security.pki.certificateFiles = [ ./certs/rock-ca.crt ];
   services.gpm.enable = false;
+
+  ## AVAHI MDNS / BONJOUR SERVICE (Allows LAN devices to resolve bufflehead.local without rock DNS)
+  services.avahi = {
+    enable = true;
+    nssmdns4 = true;
+    openFirewall = true;
+  };
 
   i18n.defaultLocale = "en_US.UTF-8";
 
@@ -450,6 +457,11 @@
 
               add_to_album(token, album_id, asset_ids)
               log(f"DONE {dev} (UUID={uuid}): total={len(media_files)}, archived_new={archived_new}, immich_created={created}, immich_duplicate={duplicates}, cached_skip={cached_skip}, errors={errors}")
+              try:
+                  subprocess.run(["systemctl", "start", "immich-device-albums.service"], check=False)
+                  log("Triggered immich-device-albums.service after SD ingest")
+              except Exception as e:
+                  log(f"WARN: Failed to trigger immich-device-albums: {e}")
           finally:
               if mounted:
                   subprocess.run(["umount", mnt], check=False)
@@ -459,6 +471,33 @@
       if __name__ == "__main__":
           sys.exit(main())
     '';
+  };
+
+  ## IMMICH DEVICE ALBUMS SYNC & LAN SHARING SERVICE
+  systemd.services.immich-device-albums = {
+    description = "Organize Immich Photos into Device Albums and Update LAN Sharing Portal";
+    after = [ "immich-server.service" "postgresql.service" ];
+    wants = [ "immich-server.service" ];
+    path = with pkgs; [ bash coreutils curl qrencode python3 sudo config.services.postgresql.package ];
+    serviceConfig = {
+      Type = "oneshot";
+      User = "root";
+      ExecStart = "${pkgs.python3}/bin/python3 /etc/immich-device-albums.py";
+    };
+  };
+
+  systemd.timers.immich-device-albums = {
+    description = "Periodic Immich Device Album Sync and LAN Share Update";
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnCalendar = "*:0/30";
+      Persistent = true;
+    };
+  };
+
+  environment.etc."immich-device-albums.py" = {
+    source = ./immich-device-albums.py;
+    mode = "0755";
   };
 
   ## VAULTWARDEN PASSWORD MANAGER
@@ -533,13 +572,25 @@
         reverse_proxy 127.0.0.1:8085
       }
 
-      http://photos.home.arpa, http://immich.home.arpa, http://192.168.12.122 {
-        reverse_proxy 127.0.0.1:2283
+      http://photos.home.arpa, http://immich.home.arpa, http://192.168.12.122, http://bufflehead.local, http://photos.local {
+        handle_path /lan* {
+          root * /var/www/lan-share
+          file_server
+        }
+        handle {
+          reverse_proxy 127.0.0.1:2283
+        }
       }
 
-      https://photos.home.arpa, https://immich.home.arpa, https://192.168.12.122 {
+      https://photos.home.arpa, https://immich.home.arpa, https://192.168.12.122, https://bufflehead.local {
         tls /etc/ssl/ca/wildcard.fullchain.crt /etc/ssl/ca/wildcard.key
-        reverse_proxy 127.0.0.1:2283
+        handle_path /lan* {
+          root * /var/www/lan-share
+          file_server
+        }
+        handle {
+          reverse_proxy 127.0.0.1:2283
+        }
       }
 
       vault.home.arpa {
@@ -585,6 +636,8 @@
     nixpkgs-fmt
     fastfetch
     kiwix-tools
+    python3
+    qrencode
     (pkgs.writeShellScriptBin "sdcard-ingest" ''
       PART="''${1:-mmcblk0p1}"
       PART="''${PART#/dev/}"
@@ -592,6 +645,12 @@
       sudo systemctl start "sdcard-ingest@''${PART}.service"
       sudo tail -n 20 /var/lib/immich-ingest/ingest.log
     '')
+    (pkgs.writeShellScriptBin "immich-device-albums" ''
+      echo "Starting immich-device-albums.service..."
+      sudo systemctl start immich-device-albums.service
+      sudo journalctl -u immich-device-albums.service -n 25 --no-pager
+    '')
+    (pkgs.writeShellScriptBin "immich-share" (builtins.readFile ./immich-share.sh))
   ];
 
   # Secondary LAN DNS Resolver (failover for rock.home.arpa)
