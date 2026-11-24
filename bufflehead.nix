@@ -39,7 +39,15 @@
     enable = true;
     nssmdns4 = true;
     openFirewall = true;
+    settings.publish = {
+      "disable-publishing" = false;
+      "disable-user-service-publishing" = false;
+      "publish-addresses" = true;
+      "publish-domain" = true;
+      "publish-workstation" = true;
+    };
   };
+
 
   i18n.defaultLocale = "en_US.UTF-8";
 
