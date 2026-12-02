@@ -25,10 +25,13 @@
 
   networking.useDHCP = false;
   networking.interfaces.eno1.useDHCP = true;
+  networking.interfaces.eno1.ipv4.routes = [
+    { address = "192.168.14.0"; prefixLength = 24; via = "192.168.12.103"; }
+  ];
   networking.interfaces.wlp0s20f3.useDHCP = true;
   networking.nameservers = [ "192.168.12.80" "127.0.0.1" ];
   networking.enableIPv6 = true;
-  networking.firewall.allowedTCPPorts = [ 53 80 443 2283 8085 8086 ];
+  networking.firewall.allowedTCPPorts = [ 53 80 443 2283 7211 8085 8086 ];
   networking.firewall.allowedUDPPorts = [ 53 5353 ];
   networking.firewall.enable = true;
   security.pki.certificateFiles = [ ./certs/rock-ca.crt ];
@@ -145,6 +148,40 @@
   systemd.services.minidlna = {
     after = [ "mnt-sdb1.mount" "mnt-sdc1.mount" "mnt-sdd1.mount" "mnt-wdblack.mount" "mnt-mybook.mount" ];
     wants = [ "mnt-sdb1.mount" "mnt-sdc1.mount" "mnt-sdd1.mount" "mnt-wdblack.mount" "mnt-mybook.mount" ];
+  };
+
+  ## JELLYFIN MEDIA & LIVE OTA TV SERVER (Intel Quick Sync VAAPI)
+  services.jellyfin = {
+    enable = true;
+    openFirewall = true;
+  };
+  users.users.jellyfin.extraGroups = [ "video" "render" ];
+  fileSystems."/var/cache/jellyfin/transcodes" = {
+    device = "tmpfs";
+    fsType = "tmpfs";
+    options = [ "size=4G" "mode=0750" "uid=jellyfin" "gid=jellyfin" ];
+  };
+  systemd.services.jellyfin = {
+    after = [ "mnt-mybook.mount" "mnt-sdc1.mount" "mnt-wdblack.mount" "var-cache-jellyfin-transcodes.mount" ];
+    wants = [ "mnt-mybook.mount" "mnt-sdc1.mount" "mnt-wdblack.mount" "var-cache-jellyfin-transcodes.mount" ];
+    environment.LIBVA_DRIVER_NAME = "iHD";
+  };
+  systemd.services.jellyfin-iptv-epg = {
+    description = "Refresh Jellyfin curated IPTV M3U & rolling 48h XMLTV EPG";
+    serviceConfig = {
+      Type = "oneshot";
+      User = "jellyfin";
+      ExecStart = "${pkgs.python3}/bin/python3 /var/lib/jellyfin/iptv/update-iptv.py";
+    };
+  };
+  systemd.timers.jellyfin-iptv-epg = {
+    description = "Roll Jellyfin IPTV XMLTV guide every 6 hours";
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnBootSec = "2m";
+      OnUnitActiveSec = "6h";
+      Persistent = true;
+    };
   };
 
   ## KIWIX OFFLINE KNOWLEDGE SERVER
@@ -465,11 +502,6 @@
 
               add_to_album(token, album_id, asset_ids)
               log(f"DONE {dev} (UUID={uuid}): total={len(media_files)}, archived_new={archived_new}, immich_created={created}, immich_duplicate={duplicates}, cached_skip={cached_skip}, errors={errors}")
-              try:
-                  subprocess.run(["systemctl", "start", "immich-device-albums.service"], check=False)
-                  log("Triggered immich-device-albums.service after SD ingest")
-              except Exception as e:
-                  log(f"WARN: Failed to trigger immich-device-albums: {e}")
           finally:
               if mounted:
                   subprocess.run(["umount", mnt], check=False)
@@ -481,31 +513,21 @@
     '';
   };
 
-  ## IMMICH DEVICE ALBUMS SYNC & LAN SHARING SERVICE
-  systemd.services.immich-device-albums = {
-    description = "Organize Immich Photos into Device Albums and Update LAN Sharing Portal";
-    after = [ "immich-server.service" "postgresql.service" ];
+  ## IMMICH FOLIO — OFF-THE-SHELF LAN PUBLIC PHOTO GALLERY (replaces custom /lan script)
+  virtualisation.podman.enable = true;
+  virtualisation.oci-containers = {
+    backend = "podman";
+    containers.immich-folio = {
+      image = "ghcr.io/ralksta/immich-folio:0.23";
+      autoStart = true;
+      extraOptions = [ "--network=host" ];
+      environmentFiles = [ "/var/lib/immich-folio/secrets.env" ];
+      volumes = [ "/var/lib/immich-folio/content:/app/content:rw" ];
+    };
+  };
+  systemd.services.podman-immich-folio = {
+    after = [ "immich-server.service" "network-online.target" ];
     wants = [ "immich-server.service" ];
-    path = with pkgs; [ bash coreutils curl qrencode python3 sudo config.services.postgresql.package ];
-    serviceConfig = {
-      Type = "oneshot";
-      User = "root";
-      ExecStart = "${pkgs.python3}/bin/python3 /etc/immich-device-albums.py";
-    };
-  };
-
-  systemd.timers.immich-device-albums = {
-    description = "Periodic Immich Device Album Sync and LAN Share Update";
-    wantedBy = [ "timers.target" ];
-    timerConfig = {
-      OnCalendar = "*:0/30";
-      Persistent = true;
-    };
-  };
-
-  environment.etc."immich-device-albums.py" = {
-    source = ./immich-device-albums.py;
-    mode = "0755";
   };
 
   ## VAULTWARDEN PASSWORD MANAGER
@@ -581,10 +603,8 @@
       }
 
       http://photos.home.arpa, http://immich.home.arpa, http://192.168.12.122, http://bufflehead.local, http://photos.local {
-        handle_path /lan* {
-          root * /var/www/lan-share
-          file_server
-        }
+        redir /lan http://{host}:7211/ 302
+        redir /lan/ http://{host}:7211/ 302
         handle {
           reverse_proxy 127.0.0.1:2283
         }
@@ -592,20 +612,271 @@
 
       https://photos.home.arpa, https://immich.home.arpa, https://192.168.12.122, https://bufflehead.local {
         tls /etc/ssl/ca/wildcard.fullchain.crt /etc/ssl/ca/wildcard.key
-        handle_path /lan* {
-          root * /var/www/lan-share
-          file_server
-        }
+        redir /lan http://{host}:7211/ 302
+        redir /lan/ http://{host}:7211/ 302
         handle {
           reverse_proxy 127.0.0.1:2283
         }
+      }
+
+      gallery.home.arpa {
+        tls /etc/ssl/ca/wildcard.fullchain.crt /etc/ssl/ca/wildcard.key
+        reverse_proxy 127.0.0.1:7211
+      }
+
+      tv.home.arpa {
+        tls /etc/ssl/ca/wildcard.fullchain.crt /etc/ssl/ca/wildcard.key
+        reverse_proxy http://192.168.12.92:9981
+      }
+
+      watch.home.arpa, jellyfin.home.arpa {
+        tls /etc/ssl/ca/wildcard.fullchain.crt /etc/ssl/ca/wildcard.key
+        reverse_proxy 127.0.0.1:8096
       }
 
       vault.home.arpa {
         tls /etc/ssl/ca/wildcard.fullchain.crt /etc/ssl/ca/wildcard.key
         reverse_proxy 127.0.0.1:8222
       }
+
+      home.home.arpa, dash.home.arpa {
+        tls /etc/ssl/ca/wildcard.fullchain.crt /etc/ssl/ca/wildcard.key
+        reverse_proxy 127.0.0.1:8082
+      }
+
+      status.home.arpa {
+        tls /etc/ssl/ca/wildcard.fullchain.crt /etc/ssl/ca/wildcard.key
+        reverse_proxy 127.0.0.1:3001
+      }
+
+      git.home.arpa {
+        tls /etc/ssl/ca/wildcard.fullchain.crt /etc/ssl/ca/wildcard.key
+        reverse_proxy 127.0.0.1:3002
+      }
+
+      sql.home.arpa {
+        tls /etc/ssl/ca/wildcard.fullchain.crt /etc/ssl/ca/wildcard.key
+        reverse_proxy 127.0.0.1:5050
+      }
     '';
+  };
+
+  ## PGADMIN 4 — POSTGRESQL WEB UI (https://sql.home.arpa, replaces rock-sql)
+  services.pgadmin = {
+    enable = true;
+    port = 5050;
+    openFirewall = false;
+    initialEmail = "ryan@rjpc.net";
+    initialPasswordFile = "/etc/pgadmin-initial-password";
+    settings = {
+      DEFAULT_SERVER = "127.0.0.1";
+    };
+  };
+
+  ## FORGEJO — SELF-HOSTED GIT FORGE (https://git.home.arpa, replaces rock-gitweb)
+  services.forgejo = {
+    enable = true;
+    database.type = "sqlite3";
+    lfs.enable = true;
+    settings = {
+      DEFAULT.APP_NAME = "12AngryPeople Git";
+      server = {
+        DOMAIN = "git.home.arpa";
+        ROOT_URL = "https://git.home.arpa/";
+        HTTP_ADDR = "127.0.0.1";
+        HTTP_PORT = 3002;
+        SSH_DOMAIN = "git.home.arpa";
+      };
+      service = {
+        DISABLE_REGISTRATION = true;
+      };
+    };
+  };
+
+  ## HOMEPAGE — HOMELAB SINGLE-PANE DASHBOARD (https://home.home.arpa)
+  services.homepage-dashboard = {
+    enable = true;
+    listenPort = 8082;
+    openFirewall = false;
+    allowedHosts = "home.home.arpa,dash.home.arpa,bufflehead.home.arpa,bufflehead.local,192.168.12.122:8082,localhost:8082";
+    environmentFiles = [ "/var/lib/homepage-dashboard/secrets.env" ];
+    settings = {
+      title = "12AngryPeople Homelab";
+      theme = "dark";
+      color = "slate";
+      headerStyle = "clean";
+      layout = {
+        "Core Infrastructure" = { style = "row"; columns = 3; };
+        "Home Services & Media" = { style = "row"; columns = 3; };
+        "AI & Compute" = { style = "row"; columns = 3; };
+        "Observability & Tools" = { style = "row"; columns = 3; };
+      };
+    };
+    widgets = [
+      {
+        resources = {
+          label = "bufflehead";
+          cpu = true;
+          memory = true;
+          disk = [ "/" "/mnt/wdblack" "/mnt/mybook" ];
+        };
+      }
+      {
+        datetime = {
+          text_size = "lg";
+          format = {
+            dateStyle = "medium";
+            timeStyle = "short";
+          };
+        };
+      }
+    ];
+    services = [
+      {
+        "Core Infrastructure" = [
+          {
+            "AdGuard Home (rock)" = {
+              icon = "adguard-home.png";
+              href = "https://rock.home.arpa";
+              description = "Primary DNS & Ad Blocking (656k+ rules)";
+              widget = {
+                type = "adguard";
+                url = "https://rock.home.arpa";
+                username = "{{HOMEPAGE_VAR_ADGUARD_USER}}";
+                password = "{{HOMEPAGE_VAR_ADGUARD_PASS}}";
+              };
+            };
+          }
+          {
+            "Uptime Kuma" = {
+              icon = "uptime-kuma.png";
+              href = "https://status.home.arpa";
+              description = "Fleet Uptime, Ping & Service Monitors";
+            };
+          }
+          {
+            "Vaultwarden" = {
+              icon = "vaultwarden.png";
+              href = "https://vault.home.arpa";
+              description = "Self-Hosted Password Manager";
+            };
+          }
+        ];
+      }
+      {
+        "Home Services & Media" = [
+          {
+            "Immich Photos" = {
+              icon = "immich.png";
+              href = "https://photos.home.arpa";
+              description = "Family Photo Library + YANG GPU ML";
+              widget = {
+                type = "immich";
+                url = "http://127.0.0.1:2283";
+                key = "{{HOMEPAGE_VAR_IMMICH_API_KEY}}";
+                version = 2;
+              };
+            };
+          }
+          {
+            "Kiwix Offline Wiki" = {
+              icon = "kiwix.png";
+              href = "https://kiwix.home.arpa";
+              description = "Wikipedia, ArchWiki & NixOS Manuals";
+            };
+          }
+          {
+            "LAN Photo Gallery (Folio)" = {
+              icon = "immich.png";
+              href = "http://192.168.12.122:7211";
+              description = "Immich Folio Public Gallery + OPDS (:8086)";
+            };
+          }
+          {
+            "OTA TV & DVR (Tvheadend)" = {
+              icon = "tvheadend.png";
+              href = "https://tv.home.arpa";
+              description = "Live ATSC Broadcast TV on nintendo (:9981)";
+            };
+          }
+          {
+            "Jellyfin (Movies, TV & Live OTA)" = {
+              icon = "jellyfin.png";
+              href = "https://watch.home.arpa";
+              description = "Media & Live TV Server (Fire TV: :8096, Quick Sync)";
+            };
+          }
+        ];
+      }
+      {
+        "AI & Compute" = [
+          {
+            "Open WebUI (YANG)" = {
+              icon = "open-webui.png";
+              href = "https://yang.home.arpa";
+              description = "Dual RX 7600 XT (32 GB) + zits Ollama";
+            };
+          }
+          {
+            "zits Ollama API" = {
+              icon = "ollama.png";
+              href = "http://192.168.12.58:11434/api/tags";
+              description = "RX 7900 XT (20 GB) + /vms KVM Lab";
+            };
+          }
+          {
+            "Root CA Download" = {
+              icon = "letsencrypt.png";
+              href = "http://rock.home.arpa/ca.crt";
+              description = "Rock Home Lab CA Certificate";
+            };
+          }
+        ];
+      }
+      {
+        "Observability & Tools" = [
+          {
+            "pgAdmin 4 (SQL)" = {
+              icon = "pgadmin.png";
+              href = "https://sql.home.arpa";
+              description = "PostgreSQL UI for rock (replaces rock-sql)";
+            };
+          }
+          {
+            "rock-analytics API" = {
+              icon = "grafana.png";
+              href = "http://192.168.12.80:8081/api/dns/hourly";
+              description = "Hourly DNS & Tracker Trends";
+            };
+          }
+          {
+            "Forgejo Git" = {
+              icon = "forgejo.png";
+              href = "https://git.home.arpa";
+              description = "Private Homelab Git Forge (replaces rock-gitweb)";
+            };
+          }
+        ];
+      }
+    ];
+    bookmarks = [
+      {
+        "Network Hardware" = [
+          { "ASUS ZenWiFi BT10 Gateway" = [{ abbr = "GW"; href = "http://192.168.12.1"; }]; }
+          { "OpenWrt Bridge (bridge)" = [{ abbr = "BR"; href = "http://192.168.12.212"; }]; }
+          { "Brother Printer" = [{ abbr = "PR"; href = "http://192.168.12.107"; }]; }
+        ];
+      }
+    ];
+  };
+
+  ## UPTIME KUMA — HOMELAB UPTIME & ALERTING (https://status.home.arpa)
+  services.uptime-kuma = {
+    enable = true;
+    settings = {
+      HOST = "127.0.0.1";
+      PORT = "3001";
+    };
   };
   ##
   services.openssh = {
@@ -653,12 +924,6 @@
       sudo systemctl start "sdcard-ingest@''${PART}.service"
       sudo tail -n 20 /var/lib/immich-ingest/ingest.log
     '')
-    (pkgs.writeShellScriptBin "immich-device-albums" ''
-      echo "Starting immich-device-albums.service..."
-      sudo systemctl start immich-device-albums.service
-      sudo journalctl -u immich-device-albums.service -n 25 --no-pager
-    '')
-    (pkgs.writeShellScriptBin "immich-share" (builtins.readFile ./immich-share.sh))
   ];
 
   # Secondary LAN DNS Resolver (failover for rock.home.arpa)
@@ -680,14 +945,28 @@
           ''"bridge.home.arpa. IN A 192.168.12.212"''
           ''"zits.home.arpa. IN A 192.168.12.58"''
           ''"bufflehead.home.arpa. IN A 192.168.12.122"''
+          ''"home.home.arpa. IN A 192.168.12.122"''
+          ''"dash.home.arpa. IN A 192.168.12.122"''
+          ''"status.home.arpa. IN A 192.168.12.122"''
+          ''"git.home.arpa. IN A 192.168.12.122"''
+          ''"sql.home.arpa. IN A 192.168.12.122"''
           ''"kiwix.home.arpa. IN A 192.168.12.122"''
           ''"photos.home.arpa. IN A 192.168.12.122"''
           ''"immich.home.arpa. IN A 192.168.12.122"''
+          ''"gallery.home.arpa. IN A 192.168.12.122"''
+          ''"tv.home.arpa. IN A 192.168.12.122"''
+          ''"watch.home.arpa. IN A 192.168.12.122"''
+          ''"jellyfin.home.arpa. IN A 192.168.12.122"''
           ''"vault.home.arpa. IN A 192.168.12.122"''
           ''"peloton.home.arpa. IN A 192.168.12.91"''
           ''"yang.home.arpa. IN A 192.168.12.69"''
           ''"zerocool.home.arpa. IN A 192.168.12.130"''
+          ''"rex.home.arpa. IN A 192.168.12.103"''
+          ''"nintendo.home.arpa. IN A 192.168.12.92"''
           ''"arty.home.arpa. IN A 192.168.12.131"''
+          ''"porco.home.arpa. IN A 192.168.12.113"''
+          ''"firetv.home.arpa. IN A 192.168.12.15"''
+          ''"bonus-tv.home.arpa. IN A 192.168.12.118"''
         ];
         tls-cert-bundle = "/etc/ssl/certs/ca-bundle.crt";
       };

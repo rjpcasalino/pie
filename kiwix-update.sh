@@ -151,6 +151,8 @@ sync_devdocs() {
         "devdocs_en_fastapi:FastAPI"
         "devdocs_en_django:Django"
         "devdocs_en_flask:Flask"
+        "devdocs_en_react:React"
+        "devdocs_en_react-native:React Native"
     )
 
     for item in "${devdocs[@]}"; do
