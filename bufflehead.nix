@@ -29,9 +29,15 @@
     { address = "192.168.14.0"; prefixLength = 24; via = "192.168.12.103"; }
   ];
   networking.interfaces.wlp0s20f3.useDHCP = true;
+  networking.dhcpcd.extraConfig = ''
+    interface eno1
+      metric 100
+    interface wlp0s20f3
+      metric 500
+  '';
   networking.nameservers = [ "192.168.12.80" "127.0.0.1" ];
   networking.enableIPv6 = true;
-  networking.firewall.allowedTCPPorts = [ 53 80 443 2283 7211 8085 8086 ];
+  networking.firewall.allowedTCPPorts = [ 53 80 443 2283 7211 8085 8086 34400 ];
   networking.firewall.allowedUDPPorts = [ 53 5353 ];
   networking.firewall.enable = true;
   security.pki.certificateFiles = [ ./certs/rock-ca.crt ];
@@ -180,6 +186,23 @@
     timerConfig = {
       OnBootSec = "2m";
       OnUnitActiveSec = "6h";
+      Persistent = true;
+    };
+  };
+
+  systemd.services.jellyfin-subtitles = {
+    description = "Download missing English subtitles for all Jellyfin TV & Movies";
+    serviceConfig = {
+      Type = "oneshot";
+      User = "rjpc";
+      ExecStart = "${pkgs.python3Packages.subliminal}/bin/subliminal download -l en /mnt/mybook/media/TV /mnt/mybook/media/Movies";
+    };
+  };
+  systemd.timers.jellyfin-subtitles = {
+    description = "Fetch missing English subtitles daily";
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnCalendar = "03:30";
       Persistent = true;
     };
   };
@@ -524,6 +547,33 @@
       environmentFiles = [ "/var/lib/immich-folio/secrets.env" ];
       volumes = [ "/var/lib/immich-folio/content:/app/content:rw" ];
     };
+    containers.threadfin = {
+      image = "docker.io/fyb3roptik/threadfin:latest";
+      autoStart = true;
+      extraOptions = [ "--network=host" ];
+      environment = {
+        TZ = "America/Los_Angeles";
+        THREADFIN_PORT = "34400";
+        THREADFIN_BIND_IP_ADDRESS = "192.168.12.122";
+      };
+      volumes = [
+        "/var/lib/threadfin/conf:/home/threadfin/conf:rw"
+        "/var/lib/threadfin/tmp:/tmp/threadfin:rw"
+        "/var/lib/jellyfin/iptv:/iptv:ro"
+      ];
+    };
+  };
+  systemd.tmpfiles.rules = [
+    "d /var/lib/threadfin 0755 root root -"
+    "d /var/lib/threadfin/conf 0777 root root -"
+    "d /var/lib/threadfin/tmp 0777 root root -"
+  ];
+
+  # Keep Threadfin stream buffers in RAM (saves SSD wear, faster zapping)
+  fileSystems."/var/lib/threadfin/tmp" = {
+    device = "tmpfs";
+    fsType = "tmpfs";
+    options = [ "size=1G" "mode=0777" ];
   };
   systemd.services.podman-immich-folio = {
     after = [ "immich-server.service" "network-online.target" ];
