@@ -1,27 +1,96 @@
 { pkgs, lib, ... }:
 
 let
-  # Simple script to swap Pluto TV channels in Chromium with Audio Flags
-  launch-pluto = pkgs.writeShellScriptBin "launch-pluto" ''
-    # Terminate existing browser instance cleanly
-    ${pkgs.psmisc}/bin/killall -q chromium-browser || true
-    ${pkgs.psmisc}/bin/killall -q chromium || true
-    
-    # Open Chromium with audio output & autoplay enabled
-    ${pkgs.chromium}/bin/chromium \
-      --kiosk \
-      --no-first-run \
-      --disable-session-crashed-bubble \
-      --disable-infobars \
-      --touch-events=enabled \
-      --autoplay-policy=no-user-gesture-required \
-      --enable-features=UseOzonePlatform \
-      --ozone-platform=wayland \
-      --alsa-output-device=default \
-      "https://pluto.tv/us/live-tv/" &
+  # Multi-mode homelab kiosk launcher for Chromium on Wayland
+  # Uses persistent Chromium (--remote-debugging-port=9222) with 5 pre-opened tabs
+  # so swiping switches tabs instantly without killing/flashing the browser.
+  launch-kiosk = pkgs.writeShellScriptBin "launch-kiosk" ''
+    STATE_FILE="/tmp/kiosk-mode"
+    MAX_MODE=5
+    CUR=$(cat "$STATE_FILE" 2>/dev/null || echo 1)
+
+    case "''${1:-1}" in
+      next) MODE=$(( CUR % MAX_MODE + 1 )) ;;
+      prev) MODE=$(( (CUR - 2 + MAX_MODE) % MAX_MODE + 1 )) ;;
+      [1-5]) MODE="$1" ;;
+      *) MODE=1 ;;
+    esac
+
+    echo "$MODE" > "$STATE_FILE"
+
+    # Mode 2 = native Jellyfin Desktop (mpv-backed) on Sway workspace 2
+    if [ "$MODE" = "2" ]; then
+      ${pkgs.sway}/bin/swaymsg "workspace number 2" >/dev/null 2>&1 || true
+      if ! ${pkgs.procps}/bin/pgrep -f jellyfin-desktop >/dev/null 2>&1; then
+        ${pkgs.jellyfin-media-player}/bin/jellyfin-desktop &
+      fi
+      exit 0
+    fi
+
+    # Modes 1, 3, 4, 5 = persistent Chromium tabs on Sway workspace 1
+    ${pkgs.sway}/bin/swaymsg "workspace number 1" >/dev/null 2>&1 || true
+
+    # If Chromium isn't running with CDP yet, start it with the 4 web tabs
+    if ! ${pkgs.curl}/bin/curl -sf http://127.0.0.1:9222/json/list >/dev/null 2>&1; then
+      ${pkgs.psmisc}/bin/killall -q chromium-browser || true
+      ${pkgs.psmisc}/bin/killall -q chromium || true
+      sleep 0.5
+      ${pkgs.chromium}/bin/chromium \
+        --no-first-run \
+        --disable-session-crashed-bubble \
+        --disable-infobars \
+        --test-type \
+        --ignore-certificate-errors \
+        --touch-events=enabled \
+        --autoplay-policy=no-user-gesture-required \
+        --ozone-platform=wayland \
+        --disable-gpu-compositing \
+        --force-device-scale-factor=0.85 \
+        --disk-cache-dir=/mnt/usb/cache/chromium \
+        --remote-debugging-port=9222 \
+        --alsa-output-device=default \
+        "https://dash.home.arpa" \
+        "https://photos.home.arpa" \
+        "https://yang.home.arpa" \
+        "https://status.home.arpa" &
+      exit 0
+    fi
+
+    # Match the target URL substring and activate its tab instantly via CDP
+    case "$MODE" in
+      1) MATCH="dash.home.arpa" ;;
+      3) MATCH="photos.home.arpa" ;;
+      4) MATCH="yang.home.arpa" ;;
+      5) MATCH="status.home.arpa" ;;
+    esac
+
+    TAB_ID=$(${pkgs.curl}/bin/curl -sf http://127.0.0.1:9222/json/list | ${pkgs.jq}/bin/jq -r --arg m "$MATCH" 'first(.[] | select(.type=="page" and (.url | contains($m))) | .id) // empty')
+    if [ -n "$TAB_ID" ]; then
+      ${pkgs.curl}/bin/curl -sf "http://127.0.0.1:9222/json/activate/$TAB_ID" >/dev/null 2>&1 || true
+    fi
   '';
 in
 {
+  # Use 6.12 LTS kernel (<64 MB) so U-Boot doesn't overflow FDT/initrd memory (6.18.64 is 68 MB)
+  boot.kernelPackages = lib.mkForce pkgs.linuxPackages_6_12;
+
+  # Mount the 128 GB USB 3.2 drive at /mnt/usb for kiosk caches & backups (saves microSD wear)
+  fileSystems."/mnt/usb" = {
+    device = "/dev/disk/by-label/PORTHOLE_ROOT";
+    fsType = "ext4";
+    options = [ "nofail" "noatime" ];
+  };
+
+  networking.hostName = lib.mkForce "porthole";
+  time.timeZone = lib.mkForce "America/Los_Angeles";
+
+  # Use LAN DNS (rock + bufflehead) so *.home.arpa resolves
+  networking.nameservers = lib.mkForce [ "192.168.12.80" "192.168.12.122" ];
+  networking.networkmanager.insertNameservers = [ "192.168.12.80" "192.168.12.122" ];
+
+  security.pki.certificateFiles = [ ./certs/rock-ca.crt ];
+  users.users.rjpc.extraGroups = [ "input" ];
+
   # Disable X11 / LightDM defaults inherited from common.nix
   services.xserver.enable = lib.mkForce false;
   services.xserver.displayManager.lightdm.enable = lib.mkForce false;
@@ -59,7 +128,12 @@ in
     psmisc
     pulsemixer # Terminal audio mixer to adjust volume/outputs if needed
     wireplumber # PipeWire session manager
-    launch-pluto
+    lisgd # Touchscreen edge-swipe gesture daemon
+    wvkbd # Wayland on-screen keyboard
+    waybar # Slim top touch bar for 1-tap mode switching & keyboard toggle
+    jellyfin-media-player # Native mpv-backed Jellyfin client for smooth Pi 4 playback
+    jq # JSON helper for CDP tab switching
+    launch-kiosk
   ];
 
   environment.sessionVariables = {
@@ -95,22 +169,137 @@ in
     output * bg #000000 solid_color
     set $mod Mod4
 
-    # Hotkeys to switch Pluto TV channels
-    bindsym $mod+1 exec ${launch-pluto}/bin/launch-pluto 1
-    bindsym $mod+2 exec ${launch-pluto}/bin/launch-pluto 2
-    bindsym $mod+3 exec ${launch-pluto}/bin/launch-pluto 3
-    bindsym $mod+4 exec ${launch-pluto}/bin/launch-pluto 4
+    # Hotkeys to switch Homelab Kiosk modes
+    bindsym $mod+1 exec ${launch-kiosk}/bin/launch-kiosk 1
+    bindsym $mod+2 exec ${launch-kiosk}/bin/launch-kiosk 2
+    bindsym $mod+3 exec ${launch-kiosk}/bin/launch-kiosk 3
+    bindsym $mod+4 exec ${launch-kiosk}/bin/launch-kiosk 4
+    bindsym $mod+5 exec ${launch-kiosk}/bin/launch-kiosk 5
 
     # Debugging / Shell Shortcuts
     bindsym $mod+Return exec ${pkgs.foot}/bin/foot
+    bindsym $mod+k exec ${pkgs.procps}/bin/pkill -SIGRTMIN wvkbd-mobintl
     bindsym $mod+q exec ${pkgs.psmisc}/bin/killall chromium
     bindsym $mod+Shift+e exec swaymsg exit
 
-    for_window [app_id="chromium-browser"] fullscreen enable, border none
-    for_window [class="Chromium-browser"] fullscreen enable, border none
+    # Use borderless tiled mode (not fullscreen) so wvkbd's exclusive zone pushes Chromium up
+    # instead of covering bottom inputs like Open WebUI's chat box
+    for_window [app_id="chromium-browser"] border none
+    for_window [class="Chromium-browser"] border none
+    assign [app_id="org.jellyfin.JellyfinDesktop"] workspace number 2
+    assign [title="Jellyfin.*"] workspace number 2
+    for_window [app_id="org.jellyfin.JellyfinDesktop"] fullscreen disable, border none
+    for_window [title="Jellyfin.*"] fullscreen disable, border none
     for_window [app_id="foot"] floating enable, resize set 800 500, move position center
-    # Auto-start Pluto TV on boot straight from Sway
-    exec ${launch-pluto}/bin/launch-pluto 1
+    # On-screen keyboard (auto-shows on text focus, 200px tall on top layer; also toggled via bar ⌨ button)
+    exec ${pkgs.wvkbd}/bin/wvkbd-mobintl --auto -L 200 --wayland-layer top
+    # Slim top touch bar
+    exec ${pkgs.waybar}/bin/waybar -c /etc/waybar/config.jsonc -s /etc/waybar/style.css
+    # Touchscreen swipes:
+    # - 1-finger left/right edge swipe or 2-finger left/right swipe: switch kiosk modes
+    # - 1-finger bottom-edge swipe up: show on-screen keyboard
+    # - 2-finger swipe down: hide on-screen keyboard
+    exec ${pkgs.lisgd}/bin/lisgd -d /dev/input/event0 \
+      -g "1,LR,L,*,R,${launch-kiosk}/bin/launch-kiosk prev" \
+      -g "1,RL,R,*,R,${launch-kiosk}/bin/launch-kiosk next" \
+      -g "2,LR,*,*,R,${launch-kiosk}/bin/launch-kiosk prev" \
+      -g "2,RL,*,*,R,${launch-kiosk}/bin/launch-kiosk next" \
+      -g "1,DU,B,*,R,${pkgs.procps}/bin/pkill -SIGUSR2 wvkbd-mobintl" \
+      -g "2,UD,*,*,R,${pkgs.procps}/bin/pkill -SIGUSR1 wvkbd-mobintl"
+    # Auto-start Homelab Dashboard on boot straight from Sway
+    exec ${launch-kiosk}/bin/launch-kiosk 1
+  '';
+
+  # Slim top touch bar for 1-tap mode switching & keyboard toggle
+  environment.etc."waybar/config.jsonc".text = ''
+    {
+      "layer": "top",
+      "position": "top",
+      "height": 34,
+      "spacing": 6,
+      "modules-left": [
+        "custom/dash",
+        "custom/tv",
+        "custom/photos",
+        "custom/ai",
+        "custom/status"
+      ],
+      "modules-center": ["clock"],
+      "modules-right": ["custom/voldown", "wireplumber", "custom/volup", "custom/term", "custom/osk"],
+      "custom/dash": {
+        "format": "Dash",
+        "on-click": "${launch-kiosk}/bin/launch-kiosk 1"
+      },
+      "custom/tv": {
+        "format": "TV",
+        "on-click": "${launch-kiosk}/bin/launch-kiosk 2"
+      },
+      "custom/photos": {
+        "format": "Photos",
+        "on-click": "${launch-kiosk}/bin/launch-kiosk 3"
+      },
+      "custom/ai": {
+        "format": "AI",
+        "on-click": "${launch-kiosk}/bin/launch-kiosk 4"
+      },
+      "custom/status": {
+        "format": "Status",
+        "on-click": "${launch-kiosk}/bin/launch-kiosk 5"
+      },
+      "clock": {
+        "format": "{:%a %b %d  %I:%M %p}"
+      },
+      "custom/voldown": {
+        "format": "-",
+        "on-click": "${pkgs.wireplumber}/bin/wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-"
+      },
+      "wireplumber": {
+        "format": "{volume}%",
+        "format-muted": "Mute",
+        "on-click": "${pkgs.wireplumber}/bin/wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"
+      },
+      "custom/volup": {
+        "format": "+",
+        "on-click": "${pkgs.wireplumber}/bin/wpctl set-volume -l 1.5 @DEFAULT_AUDIO_SINK@ 5%+"
+      },
+      "custom/term": {
+        "format": "Term",
+        "on-click": "${pkgs.foot}/bin/foot"
+      },
+      "custom/osk": {
+        "format": "KB",
+        "on-click": "${pkgs.procps}/bin/pkill -SIGRTMIN wvkbd-mobintl"
+      }
+    }
+  '';
+
+  environment.etc."waybar/style.css".text = ''
+    * {
+      font-family: sans-serif;
+      font-size: 14px;
+      font-weight: 600;
+      border: none;
+      border-radius: 6px;
+    }
+    window#waybar {
+      background: #111318;
+      color: #e6e9ef;
+    }
+    #custom-dash, #custom-tv, #custom-photos, #custom-ai, #custom-status, #custom-voldown, #wireplumber, #custom-volup, #custom-term, #custom-osk {
+      padding: 4px 10px;
+      margin: 3px 2px;
+      background: #232834;
+      color: #e6e9ef;
+    }
+    #custom-osk {
+      font-size: 16px;
+      padding: 4px 16px;
+      background: #2d3b55;
+    }
+    #clock {
+      padding: 4px 10px;
+      color: #b8c0d4;
+    }
   '';
 
   # Direct Autologin into Sway via greetd
@@ -125,6 +314,20 @@ in
   };
 
   services.libinput.enable = true;
+
+  # mpv live-stream reconnect/cache config for Jellyfin Desktop + USB cache/backup dirs
+  systemd.tmpfiles.rules = [
+    "d /mnt/usb/cache/chromium 0755 rjpc users -"
+    "d /mnt/usb/backups 0755 rjpc users -"
+    "d /home/rjpc/.local/share/jellyfin-desktop 0755 rjpc users -"
+    "f+ /home/rjpc/.local/share/jellyfin-desktop/mpv.conf 0644 rjpc users - cache=yes\\ndemuxer-max-bytes=150MiB\\ndemuxer-max-back-bytes=50MiB\\nstream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_delay_max=5\\n"
+  ];
+
+  services.glances = {
+    enable = true;
+    openFirewall = true;
+    package = pkgs.glances.overridePythonAttrs { doCheck = false; };
+  };
 
   networking.firewall.allowedTCPPorts = [ 80 443 ];
 

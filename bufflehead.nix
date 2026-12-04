@@ -964,6 +964,30 @@
               };
             };
           }
+          {
+            "rex (Pi)" = {
+              icon = "glances.png";
+              href = "http://192.168.12.103:61208";
+              widget = {
+                type = "glances";
+                url = "http://192.168.12.103:61208";
+                version = 4;
+                metric = "info";
+              };
+            };
+          }
+          {
+            "rock (OpenBSD)" = {
+              icon = "glances.png";
+              href = "http://192.168.12.80:61208";
+              widget = {
+                type = "glances";
+                url = "http://192.168.12.80:61208";
+                version = 4;
+                metric = "info";
+              };
+            };
+          }
         ];
       }
     ];
