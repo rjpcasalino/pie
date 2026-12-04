@@ -583,6 +583,7 @@
     after = [ "network-online.target" ];
     wants = [ "network-online.target" ];
   };
+  boot.kernel.sysctl."net.ipv4.ip_nonlocal_bind" = 1;
 
   ## VAULTWARDEN PASSWORD MANAGER
   services.vaultwarden = {
