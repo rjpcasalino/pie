@@ -579,6 +579,10 @@
     after = [ "immich-server.service" "network-online.target" ];
     wants = [ "immich-server.service" ];
   };
+  systemd.services.podman-threadfin = {
+    after = [ "network-online.target" ];
+    wants = [ "network-online.target" ];
+  };
 
   ## VAULTWARDEN PASSWORD MANAGER
   services.vaultwarden = {
