@@ -25,15 +25,17 @@
 
   networking.useDHCP = false;
   networking.interfaces.eno1.useDHCP = true;
-  networking.interfaces.eno1.ipv4.routes = [
-    { address = "192.168.14.0"; prefixLength = 24; via = "192.168.12.103"; }
-  ];
   networking.interfaces.wlp0s20f3.useDHCP = true;
   networking.dhcpcd.extraConfig = ''
     interface eno1
       metric 100
     interface wlp0s20f3
       metric 500
+  '';
+  networking.dhcpcd.runHook = ''
+    if [ "$interface" = "eno1" ] && { [ "$reason" = "BOUND" ] || [ "$reason" = "REBOOT" ] || [ "$reason" = "RENEW" ] || [ "$reason" = "REBIND" ]; }; then
+      ${pkgs.iproute2}/bin/ip route replace 192.168.14.0/24 via 192.168.12.103 dev eno1
+    fi
   '';
   networking.nameservers = [ "192.168.12.80" "127.0.0.1" ];
   networking.enableIPv6 = true;
