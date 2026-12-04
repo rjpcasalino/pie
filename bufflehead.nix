@@ -765,6 +765,7 @@
         "Home Services & Media" = { style = "row"; columns = 3; };
         "AI & Compute" = { style = "row"; columns = 3; };
         "Observability & Tools" = { style = "row"; columns = 3; };
+        "LAN Fleet Health" = { style = "row"; columns = 4; };
       };
     };
     widgets = [
@@ -913,6 +914,62 @@
           }
         ];
       }
+      {
+        "LAN Fleet Health" = [
+          {
+            "bufflehead (NUC8)" = {
+              icon = "glances.png";
+              href = "http://192.168.12.122:61208";
+              description = "System76 Meerkat — Storage, Media & Services";
+              widget = {
+                type = "glances";
+                url = "http://127.0.0.1:61208";
+                version = 4;
+                metric = "info";
+              };
+            };
+          }
+          {
+            "zits (Workstation)" = {
+              icon = "glances.png";
+              href = "http://192.168.12.58:61208";
+              description = "Ryzen 5950X / RX 7900 XT / 128 GB";
+              widget = {
+                type = "glances";
+                url = "http://192.168.12.58:61208";
+                version = 4;
+                metric = "info";
+              };
+            };
+          }
+          {
+            "porthole (Pi 4B)" = {
+              icon = "glances.png";
+              href = "http://192.168.12.138:61208";
+              description = "7\" Desk Kiosk (NixOS)";
+              widget = {
+                type = "glances";
+                url = "http://192.168.12.138:61208";
+                version = 4;
+                metric = "info";
+              };
+            };
+          }
+          {
+            "YANG (AI Host)" = {
+              icon = "glances.png";
+              href = "http://192.168.12.69:61208";
+              description = "Windows — Ollama + Open WebUI";
+              widget = {
+                type = "glances";
+                url = "http://192.168.12.69:61208";
+                version = 4;
+                metric = "info";
+              };
+            };
+          }
+        ];
+      }
     ];
     bookmarks = [
       {
@@ -923,6 +980,12 @@
         ];
       }
     ];
+  };
+
+  ## GLANCES — LIGHTWEIGHT SYSTEM TELEMETRY API & WEB UI (:61208)
+  services.glances = {
+    enable = true;
+    openFirewall = true;
   };
 
   ## UPTIME KUMA — HOMELAB UPTIME & ALERTING (https://status.home.arpa)
