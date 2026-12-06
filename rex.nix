@@ -105,6 +105,12 @@ in
     };
   };
 
+  # Glances web API (:61208) for bufflehead Homepage dashboard
+  services.glances = {
+    enable = true;
+    openFirewall = true;
+  };
+
   # mDNS so rex.local resolves even if DHCP assigns a new IP
   services.avahi = {
     enable = true;
