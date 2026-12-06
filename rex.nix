@@ -33,14 +33,17 @@ in
   networking.hostName = "rex";
   networking.useDHCP = false;
 
-  # Ensure mt7921u USB Wi-Fi firmware is included and pin it to wlan0 for NAT
+  # Ensure mt7921u USB Wi-Fi firmware is included, disable USB scatter-gather for Pi 3 stability,
+  # and pin the USB dongle MAC to wlan0 if present
   hardware.enableRedistributableFirmware = true;
+  boot.extraModprobeConfig = ''
+    options mt76_usb disable_usb_sg=1
+  '';
   services.udev.extraRules = ''
     SUBSYSTEM=="net", ACTION=="add", ATTR{address}=="e8:4e:06:af:b9:c7", NAME="wlan0"
   '';
 
-  # Wi-Fi uplink (wlan0) via NetworkManager (from common.nix); keep eth0 static/unmanaged
-  networking.interfaces.wlan0.useDHCP = true;
+  # Wi-Fi uplink managed solely by NetworkManager (from common.nix); keep eth0 static/unmanaged
   networking.networkmanager.unmanaged = [ "interface-name:eth0" ];
 
   # Basement Samsung TV bridge (eth0 -> 192.168.14.0/24)
