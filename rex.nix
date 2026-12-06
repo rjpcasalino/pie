@@ -28,6 +28,77 @@ let
         except Exception:
             pass
   '';
+
+  glancesShim = pkgs.writeScript "rex-glances-shim.py" ''
+    #!${pkgs.python3}/bin/python3
+    import http.server, json, os, socketserver, time
+
+    def read_cpu():
+        def snap():
+            with open("/proc/stat") as f:
+                p = list(map(int, f.readline().split()[1:]))
+            return sum(p), p[3] + (p[4] if len(p) > 4 else 0)
+        t1, i1 = snap(); time.sleep(0.15); t2, i2 = snap()
+        dt = max(1, t2 - t1)
+        return round(100.0 * (dt - (i2 - i1)) / dt, 1)
+
+    def read_mem():
+        m = {}
+        with open("/proc/meminfo") as f:
+            for ln in f:
+                k, v = ln.split(":", 1)
+                m[k] = int(v.strip().split()[0]) * 1024
+        tot = m.get("MemTotal", 1)
+        avail = m.get("MemAvailable", m.get("MemFree", 0))
+        used = tot - avail
+        return {"total": tot, "available": avail, "used": used, "free": avail, "percent": round(100.0 * used / tot, 1)}
+
+    def read_temp():
+        try:
+            with open("/sys/class/thermal/thermal_zone0/temp") as f:
+                return round(int(f.read().strip()) / 1000.0, 1)
+        except Exception:
+            return 0.0
+
+    def read_fs():
+        st = os.statvfs("/")
+        tot = st.f_blocks * st.f_frsize
+        free = st.f_bavail * st.f_frsize
+        used = tot - free
+        return [{"mnt_point": "/", "size": tot, "used": used, "free": free, "percent": round(100.0 * used / max(1, tot), 1)}]
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            p = self.path.split("?")[0].rstrip("/")
+            if p.endswith("/quicklook"):
+                mem = read_mem()
+                body = {"cpu": read_cpu(), "mem": mem["percent"], "swap": 0.0, "cpu_name": "Raspberry Pi 3B"}
+            elif p.endswith("/cpu"):
+                body = {"total": read_cpu()}
+            elif p.endswith("/mem"):
+                body = read_mem()
+            elif p.endswith("/fs"):
+                body = read_fs()
+            elif p.endswith("/sensors"):
+                body = [{"label": "cpu_thermal", "value": read_temp(), "unit": "C", "type": "temperature_core"}]
+            elif p.endswith("/load"):
+                l1, l5, l15 = os.getloadavg()
+                body = {"min1": l1, "min5": l5, "min15": l15, "cpucore": os.cpu_count() or 4}
+            else:
+                body = {"status": "ok", "host": "rex"}
+            raw = json.dumps(body).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+        def log_message(self, *args):
+            pass
+
+    socketserver.TCPServer.allow_reuse_address = True
+    with socketserver.TCPServer(("0.0.0.0", 61208), H) as srv:
+        srv.serve_forever()
+  '';
 in
 {
   networking.hostName = "rex";
@@ -65,7 +136,7 @@ in
 
   networking.firewall = {
     enable = true;
-    allowedTCPPorts = [ 22 ];
+    allowedTCPPorts = [ 22 61208 ];
     interfaces.eth0 = {
       allowedUDPPorts = [ 53 67 7359 ];
       allowedTCPPorts = [ 53 ];
@@ -105,10 +176,17 @@ in
     };
   };
 
-  # Glances web API (:61208) for bufflehead Homepage dashboard
-  services.glances = {
-    enable = true;
-    openFirewall = true;
+  # Lightweight Glances API v4 shim (:61208) for bufflehead Homepage dashboard
+  systemd.services.rex-glances-shim = {
+    description = "Lightweight Glances API v4 shim for rex";
+    after = [ "network-online.target" ];
+    wants = [ "network-online.target" ];
+    wantedBy = [ "multi-user.target" ];
+    serviceConfig = {
+      ExecStart = "${glancesShim}";
+      Restart = "always";
+      RestartSec = 3;
+    };
   };
 
   # mDNS so rex.local resolves even if DHCP assigns a new IP
