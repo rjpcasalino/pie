@@ -146,6 +146,19 @@
     options = [ "compress=zstd" "noatime" "nofail" ];
   };
 
+  ## SMART & BTRFS HEALTH MONITORING (/mnt/mybook + local disks)
+  services.smartd = {
+    enable = true;
+    autodetect = true;
+    # Weekly short self-test (Sun 03:00), temp warn at 50C / crit at 55C, skip sleeping drives
+    defaults.monitored = "-a -o on -S on -n standby,q -s S/../../7/03 -W 4,50,55";
+  };
+  services.btrfs.autoScrub = {
+    enable = true;
+    interval = "monthly";
+    fileSystems = [ "/mnt/mybook" ];
+  };
+
   ## MINIDLNA
   services.minidlna = {
     enable = true;
@@ -167,7 +180,7 @@
   fileSystems."/var/cache/jellyfin/transcodes" = {
     device = "tmpfs";
     fsType = "tmpfs";
-    options = [ "size=4G" "mode=0750" "uid=jellyfin" "gid=jellyfin" ];
+    options = [ "size=8G" "mode=0750" "uid=jellyfin" "gid=jellyfin" ];
   };
   systemd.services.jellyfin = {
     after = [ "mnt-mybook.mount" "mnt-sdc1.mount" "mnt-wdblack.mount" "var-cache-jellyfin-transcodes.mount" ];
@@ -985,6 +998,18 @@
               widget = {
                 type = "glances";
                 url = "http://192.168.12.80:61208";
+                version = 4;
+                metric = "info";
+              };
+            };
+          }
+          {
+            "nintendo (TV Pi)" = {
+              icon = "glances.png";
+              href = "http://192.168.12.92:61208";
+              widget = {
+                type = "glances";
+                url = "http://192.168.12.92:61208";
                 version = 4;
                 metric = "info";
               };
