@@ -71,8 +71,15 @@ let
         def do_GET(self):
             p = self.path.split("?")[0].rstrip("/")
             if p.endswith("/quicklook"):
+                cpu = read_cpu()
                 mem = read_mem()
-                body = {"cpu": read_cpu(), "mem": mem["percent"], "swap": 0.0, "cpu_name": "Raspberry Pi 3B"}
+                cores = os.cpu_count() or 4
+                percpu = [{"cpu_number": i, "total": cpu} for i in range(cores)]
+                body = {"cpu": cpu, "mem": mem["percent"], "swap": 0.0, "cpu_name": "Raspberry Pi 3B", "percpu": percpu}
+            elif p.endswith("/percpu"):
+                cpu = read_cpu()
+                cores = os.cpu_count() or 4
+                body = [{"cpu_number": i, "total": cpu} for i in range(cores)]
             elif p.endswith("/cpu"):
                 body = {"total": read_cpu()}
             elif p.endswith("/mem"):
