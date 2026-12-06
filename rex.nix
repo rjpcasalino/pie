@@ -33,13 +33,9 @@ in
   networking.hostName = "rex";
   networking.useDHCP = false;
 
-  # Wi-Fi uplink (wlan0) via DHCP; keep credentials out of git in /etc/wpa_supplicant.conf
+  # Wi-Fi uplink (wlan0) via NetworkManager (from common.nix); keep eth0 static/unmanaged
   networking.interfaces.wlan0.useDHCP = true;
-  networking.wireless = {
-    enable = true;
-    interfaces = [ "wlan0" ];
-    allowAuxiliaryImperativeNetworks = true;
-  };
+  networking.networkmanager.unmanaged = [ "interface-name:eth0" ];
 
   # Basement Samsung TV bridge (eth0 -> 192.168.14.0/24)
   networking.interfaces.eth0.ipv4.addresses = [
