@@ -33,9 +33,10 @@ in
   networking.hostName = "rex";
   networking.useDHCP = false;
 
-  # Ensure mt7921u USB Wi-Fi firmware is included, disable USB scatter-gather for Pi 3 stability,
-  # and pin the USB dongle MAC to wlan0 if present
+  # Ensure mt7921u USB Wi-Fi firmware (mediatek/WIFI_RAM_CODE_MT7961_1.bin) is included,
+  # disable USB scatter-gather for Pi 3 stability, and pin the USB dongle MAC to wlan0
   hardware.enableRedistributableFirmware = true;
+  hardware.firmware = [ pkgs.linux-firmware ];
   boot.extraModprobeConfig = ''
     options mt76_usb disable_usb_sg=1
   '';
