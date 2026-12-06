@@ -59,7 +59,7 @@ in
 
   networking.nat = {
     enable = true;
-    externalInterface = "wlan0";
+    externalInterface = "wlan1";
     internalInterfaces = [ "eth0" ];
   };
 
