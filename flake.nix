@@ -44,6 +44,7 @@
     {
       packages.x86_64-linux.x13s-iso = self.nixosConfigurations.x13s-iso.config.system.build.isoImage;
       packages.aarch64-linux.x13s-iso = self.nixosConfigurations.x13s-iso.config.system.build.isoImage;
+      packages.aarch64-linux.rex-sd = self.nixosConfigurations.rex.config.system.build.sdImage;
 
       nixosConfigurations = {
         x13s-iso = nixpkgs.lib.nixosSystem {
@@ -89,6 +90,12 @@
         pi4B = nixpkgs.lib.nixosSystem {
           modules = piModules ++ [
             ./pi4B.nix
+          ];
+        };
+        rex = nixpkgs.lib.nixosSystem {
+          system = "aarch64-linux";
+          modules = piModules ++ [
+            ./rex.nix
           ];
         };
       };
