@@ -33,6 +33,12 @@ in
   networking.hostName = "rex";
   networking.useDHCP = false;
 
+  # Ensure mt7921u USB Wi-Fi firmware is included and pin it to wlan0 for NAT
+  hardware.enableRedistributableFirmware = true;
+  services.udev.extraRules = ''
+    SUBSYSTEM=="net", ACTION=="add", ATTR{address}=="e8:4e:06:af:b9:c7", NAME="wlan0"
+  '';
+
   # Wi-Fi uplink (wlan0) via NetworkManager (from common.nix); keep eth0 static/unmanaged
   networking.interfaces.wlan0.useDHCP = true;
   networking.networkmanager.unmanaged = [ "interface-name:eth0" ];
@@ -92,6 +98,16 @@ in
       ExecStart = "${jellyfinDiscoveryRelay}";
       Restart = "always";
       RestartSec = 3;
+    };
+  };
+
+  # mDNS so rex.local resolves even if DHCP assigns a new IP
+  services.avahi = {
+    enable = true;
+    nssmdns4 = true;
+    publish = {
+      enable = true;
+      addresses = true;
     };
   };
 
