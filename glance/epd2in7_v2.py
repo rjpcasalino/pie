@@ -6,7 +6,6 @@ EPD_WIDTH = 176
 EPD_HEIGHT = 264
 
 # Standard Waveshare 2.7" HAT BCM GPIO pins (Rev 2.1+ requires PWR_PIN = 18 HIGH)
-PIN_CS = 8
 PIN_RST = 17
 PIN_PWR = 18
 PIN_DC = 25
@@ -27,16 +26,11 @@ class EPD2in7V2:
         self.spi.open(spi_bus, spi_dev)
         self.spi.max_speed_hz = 4000000
         self.spi.mode = 0b00
-        try:
-            self.spi.no_cs = True
-        except Exception:
-            pass
 
         self.req = gpiod.request_lines(
             gpio_chip,
             consumer="epd2in7v2",
             config={
-                PIN_CS: gpiod.LineSettings(direction=Direction.OUTPUT, output_value=Value.ACTIVE),
                 PIN_RST: gpiod.LineSettings(direction=Direction.OUTPUT, output_value=Value.ACTIVE),
                 PIN_PWR: gpiod.LineSettings(direction=Direction.OUTPUT, output_value=Value.ACTIVE),
                 PIN_DC: gpiod.LineSettings(direction=Direction.OUTPUT, output_value=Value.INACTIVE),
@@ -57,19 +51,15 @@ class EPD2in7V2:
 
     def _cmd(self, cmd):
         self._set(PIN_DC, 0)
-        self._set(PIN_CS, 0)
         self.spi.writebytes([cmd])
-        self._set(PIN_CS, 1)
 
     def _data(self, data):
         self._set(PIN_DC, 1)
-        self._set(PIN_CS, 0)
         if isinstance(data, int):
             self.spi.writebytes([data])
         else:
             for i in range(0, len(data), 4096):
                 self.spi.writebytes(data[i:i + 4096])
-        self._set(PIN_CS, 1)
 
     def _wait_busy(self, timeout=10.0):
         t0 = time.monotonic()
