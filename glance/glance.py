@@ -290,9 +290,11 @@ def main():
     last_fetch = time.monotonic()
 
     def paint():
+        print(f"[glance] painting view={view}", flush=True)
         epd.init()
         epd.display(epd.getbuffer(render_view(view, data)))
         epd.sleep()
+        print(f"[glance] painted view={view} ok", flush=True)
 
     paint()
 
@@ -307,6 +309,7 @@ def main():
             if btn_req.wait_edge_events(timeout=0.5):
                 for ev in btn_req.read_edge_events():
                     action = BTN_PINS.get(ev.line_offset)
+                    print(f"[glance] button GPIO {ev.line_offset} -> {action}", flush=True)
                     if not action:
                         continue
                     if action == "refresh":

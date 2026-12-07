@@ -72,12 +72,29 @@ class EPD2in7V2:
         self._cmd(0x12)  # SWRESET
         self._wait_busy()
 
-        self._cmd(0x45)  # RAM Y address start/end
-        self._data([0x00, 0x00, 0x07, 0x01])
-        self._cmd(0x4F)  # RAM Y address counter
-        self._data([0x00, 0x00])
-        self._cmd(0x11)  # Data entry mode
+        self._cmd(0x01)  # Driver output control (264 = 0x0107)
+        self._data([0x07, 0x01, 0x00])
+
+        self._cmd(0x11)  # Data entry mode: X inc, Y inc
         self._data(0x03)
+
+        self._cmd(0x44)  # Set RAM X address start/end (176/8 - 1 = 21 = 0x15)
+        self._data([0x00, 0x15])
+
+        self._cmd(0x45)  # Set RAM Y address start/end (0..263 = 0x0107)
+        self._data([0x00, 0x00, 0x07, 0x01])
+
+        self._cmd(0x3C)  # BorderWavefrom
+        self._data(0x05)
+
+        self._cmd(0x18)  # Read built-in temperature sensor
+        self._data(0x80)
+
+        self._cmd(0x4E)  # Set RAM X address counter
+        self._data(0x00)
+        self._cmd(0x4F)  # Set RAM Y address counter
+        self._data([0x00, 0x00])
+        self._wait_busy()
 
     def getbuffer(self, image):
         img = image.convert("1")
@@ -88,8 +105,14 @@ class EPD2in7V2:
         return bytearray(img.tobytes("raw"))
 
     def display(self, buf):
+        self._cmd(0x4E)
+        self._data(0x00)
+        self._cmd(0x4F)
+        self._data([0x00, 0x00])
         self._cmd(0x24)  # Write RAM (B/W)
         self._data(buf)
+        self._cmd(0x22)  # Display Update Control 2 (full refresh)
+        self._data(0xF7)
         self._cmd(0x20)  # Activate Display Update Sequence
         self._wait_busy()
 
