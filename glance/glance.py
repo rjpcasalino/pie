@@ -269,9 +269,9 @@ def main():
 
     import gpiod
     from gpiod.line import Bias, Direction, Edge
-    from epd2in7_v2 import EPD2in7V2
+    from waveshare_epd import epd2in7_V2
 
-    epd = EPD2in7V2()
+    epd = epd2in7_V2.EPD()
     btn_req = gpiod.request_lines(
         "/dev/gpiochip0",
         consumer="seattle-glance-btn",
@@ -319,7 +319,10 @@ def main():
                         view = action
                     paint()
     finally:
-        epd.close()
+        try:
+            epd2in7_V2.epdconfig.module_exit(cleanup=True)
+        except Exception:
+            pass
         btn_req.release()
 
 
