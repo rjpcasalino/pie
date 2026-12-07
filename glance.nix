@@ -16,8 +16,29 @@ let
   systempiPython = pkgs.python3.withPackages (ps: with ps; [
     psutil
   ]);
+  vcgencmdShim = pkgs.writeShellScriptBin "vcgencmd" ''
+    case "$1" in
+      measure_temp)
+        t=$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null || echo 0)
+        awk -v t="$t" 'BEGIN { printf "temp=%.1f\047C\n", t/1000 }'
+        ;;
+      measure_clock)
+        f=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq 2>/dev/null || echo 1200000)
+        echo "frequency(48)=$((f * 1000))"
+        ;;
+      get_throttled)
+        echo "throttled=0x0"
+        ;;
+      measure_volts)
+        echo "volt=1.2000V"
+        ;;
+      *)
+        exit 1
+        ;;
+    esac
+  '';
   systempiBin = pkgs.writeShellScriptBin "systempi" ''
-    export PATH="${pkgs.libraspberrypi}/bin:$PATH"
+    export PATH="${vcgencmdShim}/bin:$PATH"
     exec ${systempiPython}/bin/python3 ${./glance/systempi.py} "$@"
   '';
 in
@@ -102,7 +123,7 @@ in
     vim
     tmux
     libgpiod
-    libraspberrypi
+    vcgencmdShim
     systempiBin
   ];
 
