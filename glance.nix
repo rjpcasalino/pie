@@ -45,6 +45,7 @@ in
                 status = "okay";
                 pinctrl-names = "default";
                 pinctrl-0 = <&spi0_pins>;
+                cs-gpios = <0x06 8 1 0x06 7 1>;
                 #address-cells = <1>;
                 #size-cells = <0>;
                 spidev@0 {
