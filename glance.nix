@@ -17,6 +17,7 @@ let
     psutil
   ]);
   systempiBin = pkgs.writeShellScriptBin "systempi" ''
+    export PATH="${pkgs.libraspberrypi}/bin:$PATH"
     exec ${systempiPython}/bin/python3 ${./glance/systempi.py} "$@"
   '';
 in
@@ -101,6 +102,7 @@ in
     vim
     tmux
     libgpiod
+    libraspberrypi
     systempiBin
   ];
 
