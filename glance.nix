@@ -14,9 +14,39 @@ in
 {
   networking.hostName = "glance";
 
-  # Enable SPI for Waveshare 2.7" e-Paper HAT V2
+  # Enable SPI0 (/dev/spidev0.0) in the mainline Linux device tree for Waveshare 2.7" e-Paper HAT V2
   hardware.enableRedistributableFirmware = true;
   boot.kernelModules = [ "spi-bcm2835" "spidev" ];
+  hardware.deviceTree = {
+    enable = true;
+    filter = "*rpi-3-b*.dtb";
+    overlays = [
+      {
+        name = "rpi-spi0-spidev";
+        dtsText = ''
+          /dts-v1/;
+          /plugin/;
+          / {
+            compatible = "brcm,bcm2837";
+            fragment@0 {
+              target = <&spi0>;
+              __overlay__ {
+                status = "okay";
+                #address-cells = <1>;
+                #size-cells = <0>;
+                spidev@0 {
+                  compatible = "rohm,dh2228fv";
+                  reg = <0>;
+                  spi-max-frequency = <125000000>;
+                  status = "okay";
+                };
+              };
+            };
+          };
+        '';
+      }
+    ];
+  };
 
   # mDNS so glance.local resolves on LAN
   services.avahi = {
