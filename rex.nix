@@ -91,6 +91,23 @@ let
             elif p.endswith("/load"):
                 l1, l5, l15 = os.getloadavg()
                 body = {"min1": l1, "min5": l5, "min15": l15, "cpucore": os.cpu_count() or 4}
+            elif p.endswith("/system"):
+                os_ver = "27.05"
+                try:
+                    with open("/etc/os-release") as f:
+                        for ln in f:
+                            if ln.startswith("VERSION_ID="):
+                                os_ver = ln.split("=", 1)[1].strip().strip('"')
+                except Exception:
+                    pass
+                body = {
+                    "hostname": os.uname().nodename,
+                    "os_name": "Linux",
+                    "os_version": os.uname().release,
+                    "linux_distro": f"NixOS {os_ver}",
+                    "platform": "64bit",
+                    "hr_name": f"NixOS {os_ver} 64bit",
+                }
             else:
                 body = {"status": "ok", "host": "rex"}
             raw = json.dumps(body).encode()
