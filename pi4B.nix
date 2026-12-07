@@ -323,11 +323,7 @@ in
     "f+ /home/rjpc/.local/share/jellyfin-desktop/mpv.conf 0644 rjpc users - cache=yes\\ndemuxer-max-bytes=150MiB\\ndemuxer-max-back-bytes=50MiB\\nstream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_delay_max=5\\n"
   ];
 
-  services.glances = {
-    enable = true;
-    openFirewall = true;
-    package = pkgs.glances.overridePythonAttrs { doCheck = false; };
-  };
+  # Glances API v4 provided by ./pi-glances.nix for uniform Raspberry Pi model reporting
 
   networking.firewall.allowedTCPPorts = [ 80 443 ];
 

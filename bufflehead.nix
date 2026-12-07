@@ -1015,6 +1015,18 @@
               };
             };
           }
+          {
+            "glance (E-Ink Pi)" = {
+              icon = "glances.png";
+              href = "http://192.168.12.47:61208";
+              widget = {
+                type = "glances";
+                url = "http://192.168.12.47:61208";
+                version = 4;
+                metric = "info";
+              };
+            };
+          }
         ];
       }
     ];

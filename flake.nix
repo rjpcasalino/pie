@@ -91,6 +91,7 @@
         pi4B = nixpkgs.lib.nixosSystem {
           modules = piModules ++ [
             ./pi4B.nix
+            ./pi-glances.nix
           ];
         };
         rex = nixpkgs.lib.nixosSystem {
@@ -103,6 +104,7 @@
           system = "aarch64-linux";
           modules = piModules ++ [
             ./glance.nix
+            ./pi-glances.nix
           ];
         };
       };
