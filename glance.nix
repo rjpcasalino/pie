@@ -4,8 +4,6 @@ let
     pillow
     spidev
     gpiod
-    gpiozero
-    lgpio
   ]);
   glanceSrc = pkgs.runCommand "seattle-epaper-glance" { } ''
     mkdir -p $out/waveshare_epd
