@@ -29,9 +29,20 @@ in
           / {
             compatible = "brcm,bcm2837";
             fragment@0 {
+              target-path = "/soc/gpio@7e200000";
+              __overlay__ {
+                spi0_pins: spi0_pins {
+                  brcm,pins = <9 10 11>;
+                  brcm,function = <4>; /* ALT0 */
+                };
+              };
+            };
+            fragment@1 {
               target-path = "/soc/spi@7e204000";
               __overlay__ {
                 status = "okay";
+                pinctrl-names = "default";
+                pinctrl-0 = <&spi0_pins>;
                 #address-cells = <1>;
                 #size-cells = <0>;
                 spidev@0 {
