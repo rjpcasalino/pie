@@ -5,8 +5,9 @@ import time
 EPD_WIDTH = 176
 EPD_HEIGHT = 264
 
-# Standard Waveshare 2.7" HAT BCM GPIO pins
+# Standard Waveshare 2.7" HAT BCM GPIO pins (Rev 2.1+ requires PWR_PIN = 18 HIGH)
 PIN_RST = 17
+PIN_PWR = 18
 PIN_DC = 25
 PIN_BUSY = 24
 
@@ -31,6 +32,7 @@ class EPD2in7V2:
             consumer="epd2in7v2",
             config={
                 PIN_RST: gpiod.LineSettings(direction=Direction.OUTPUT, output_value=Value.ACTIVE),
+                PIN_PWR: gpiod.LineSettings(direction=Direction.OUTPUT, output_value=Value.ACTIVE),
                 PIN_DC: gpiod.LineSettings(direction=Direction.OUTPUT, output_value=Value.INACTIVE),
                 PIN_BUSY: gpiod.LineSettings(direction=Direction.INPUT),
             },
