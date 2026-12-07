@@ -18,13 +18,15 @@ import json
 import os
 import time
 import urllib.request
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 W, H = 264, 176
 LAT, LON = 47.6062, -122.3321
 NOAA_STATION = "9447130"  # Seattle, Puget Sound
 
 BTN_PINS = {5: "today", 6: "forecast", 13: "tides", 19: "refresh"}
+BTN_DOUBLE = {5: "homelab", 6: "ota", 13: "qr", 19: "invert"}
+DOUBLE_PRESS_SEC = 0.40
 
 WMO_CODES = {
     0: "Clear", 1: "Mainly Clear", 2: "Partly Cloudy", 3: "Overcast",
@@ -243,12 +245,111 @@ def render_tides(data):
     return img
 
 
-def render_view(view, data):
+def render_homelab(data):
+    img = Image.new("1", (W, H), 1)
+    d = ImageDraw.Draw(img)
+    f_med = load_font(15, bold=True)
+    f_txt = load_font(13, bold=False)
+    f_sm = load_font(11, bold=False)
+
+    draw_header(d, "HOMELAB PULSE", data.get("fetched", ""), f_med, f_sm)
+    hosts = [
+        ("bufflehead", "192.168.12.122"),
+        ("rex", "192.168.12.103"),
+        ("nintendo", "192.168.12.92"),
+        ("porthole", "192.168.12.138"),
+    ]
+    y = 30
+    for name, ip in hosts:
+        try:
+            q = fetch_json(f"http://{ip}:61208/api/4/quicklook", timeout=2)
+            cpu = round(q.get("cpu", 0))
+            mem = round(q.get("mem", 0))
+            s_str = f"CPU {cpu:>2}%  MEM {mem:>2}%"
+        except Exception:
+            s_str = "OFFLINE"
+        d.text((8, y), f"{name:<11}", font=f_txt, fill=0)
+        d.text((104, y), s_str, font=f_txt, fill=0)
+        y += 28
+        if y < 140:
+            d.line((8, y - 6, W - 8, y - 6), fill=0)
+
+    draw_footer(d, "homelab", f_sm)
+    return img
+
+
+def render_ota(data):
+    img = Image.new("1", (W, H), 1)
+    d = ImageDraw.Draw(img)
+    f_med = load_font(15, bold=True)
+    f_txt = load_font(12, bold=False)
+    f_sm = load_font(11, bold=False)
+
+    draw_header(d, "SEATTLE OTA NOW", data.get("fetched", ""), f_med, f_sm)
+    wanted = ["4.1", "5.1", "7.1", "13.1", "16.1"]
+    by_ch = {}
+    try:
+        epg = fetch_json("http://192.168.12.92:9981/api/epg/events/grid?mode=now&limit=100", timeout=3)
+        for ev in epg.get("entries", []):
+            ch = str(ev.get("channelNumber", ""))
+            if ch in wanted and ch not in by_ch:
+                by_ch[ch] = (ev.get("channelName", ""), ev.get("title", ""))
+    except Exception:
+        pass
+
+    y = 28
+    for ch in wanted:
+        cname, title = by_ch.get(ch, ("-", "No EPG"))
+        d.text((6, y), f"{ch:<4} {cname[:5]:<5}", font=f_txt, fill=0)
+        d.text((82, y), title[:24], font=f_txt, fill=0)
+        y += 24
+        if y < 145:
+            d.line((6, y - 4, W - 6, y - 4), fill=0)
+
+    draw_footer(d, "ota", f_sm)
+    return img
+
+
+def render_qr(data):
+    import qrcode
+    img = Image.new("1", (W, H), 1)
+    d = ImageDraw.Draw(img)
+    f_med = load_font(15, bold=True)
+    f_txt = load_font(13, bold=False)
+    f_sm = load_font(11, bold=False)
+
+    draw_header(d, "HOMELAB DASH", data.get("fetched", ""), f_med, f_sm)
+    qr = qrcode.QRCode(box_size=3, border=1)
+    qr.add_data("https://dash.home.arpa")
+    qr.make(fit=True)
+    qimg = qr.make_image(fill_color="black", back_color="white").convert("1")
+    qimg = qimg.resize((120, 120))
+    img.paste(qimg, (12, 30))
+
+    d.text((142, 42), "Scan for", font=f_txt, fill=0)
+    d.text((142, 62), "dash.home.arpa", font=f_txt, fill=0)
+    d.text((142, 92), "TV: tv.home.arpa", font=f_sm, fill=0)
+    d.text((142, 112), "4x2: Dark Mode", font=f_sm, fill=0)
+    draw_footer(d, "qr", f_sm)
+    return img
+
+
+def render_view(view, data, dark=False):
     if view == "forecast":
-        return render_forecast(data)
-    if view == "tides":
-        return render_tides(data)
-    return render_today(data)
+        img = render_forecast(data)
+    elif view == "tides":
+        img = render_tides(data)
+    elif view == "homelab":
+        img = render_homelab(data)
+    elif view == "ota":
+        img = render_ota(data)
+    elif view == "qr":
+        img = render_qr(data)
+    else:
+        img = render_today(data)
+    if dark:
+        img = ImageOps.invert(img.convert("L")).convert("1")
+    return img
 
 
 def main():
@@ -287,12 +388,13 @@ def main():
     )
 
     view = "today"
+    dark = False
     last_fetch = time.monotonic()
 
     def paint():
-        print(f"[glance] painting view={view}", flush=True)
+        print(f"[glance] painting view={view} dark={dark}", flush=True)
         epd.init()
-        epd.display(epd.getbuffer(render_view(view, data)))
+        epd.display(epd.getbuffer(render_view(view, data, dark=dark)))
         epd.sleep()
         print(f"[glance] painted view={view} ok", flush=True)
 
@@ -307,17 +409,27 @@ def main():
                 paint()
 
             if btn_req.wait_edge_events(timeout=0.5):
-                for ev in btn_req.read_edge_events():
-                    action = BTN_PINS.get(ev.line_offset)
-                    print(f"[glance] button GPIO {ev.line_offset} -> {action}", flush=True)
-                    if not action:
-                        continue
-                    if action == "refresh":
-                        data = fetch_all_data()
-                        last_fetch = time.monotonic()
-                    else:
-                        view = action
-                    paint()
+                evs = btn_req.read_edge_events()
+                pin = evs[0].line_offset
+                # Wait briefly for a second press on the same pin (double-press)
+                is_double = False
+                if btn_req.wait_edge_events(timeout=DOUBLE_PRESS_SEC):
+                    evs2 = btn_req.read_edge_events()
+                    if any(e.line_offset == pin for e in evs2):
+                        is_double = True
+
+                action = BTN_DOUBLE.get(pin) if is_double else BTN_PINS.get(pin)
+                print(f"[glance] button GPIO {pin} ({'2x' if is_double else '1x'}) -> {action}", flush=True)
+                if not action:
+                    continue
+                if action == "refresh":
+                    data = fetch_all_data()
+                    last_fetch = time.monotonic()
+                elif action == "invert":
+                    dark = not dark
+                else:
+                    view = action
+                paint()
     finally:
         try:
             epd2in7.epdconfig.module_exit(cleanup=True)

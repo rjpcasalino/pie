@@ -4,6 +4,7 @@ let
     pillow
     spidev
     gpiod
+    qrcode
   ]);
   glanceSrc = pkgs.runCommand "seattle-epaper-glance" { } ''
     mkdir -p $out/waveshare_epd
