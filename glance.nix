@@ -13,6 +13,12 @@ let
     cp ${./glance/waveshare_epd/epd2in7.py} $out/waveshare_epd/epd2in7.py
     cp ${./glance/waveshare_epd/epdconfig.py} $out/waveshare_epd/epdconfig.py
   '';
+  systempiPython = pkgs.python3.withPackages (ps: with ps; [
+    psutil
+  ]);
+  systempiBin = pkgs.writeShellScriptBin "systempi" ''
+    exec ${systempiPython}/bin/python3 ${./glance/systempi.py} "$@"
+  '';
 in
 {
   networking.hostName = "glance";
@@ -95,6 +101,7 @@ in
     vim
     tmux
     libgpiod
+    systempiBin
   ];
 
   system.stateVersion = lib.mkDefault "25.05";
