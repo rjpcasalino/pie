@@ -32,7 +32,7 @@ in
               target-path = "/soc/gpio@7e200000";
               __overlay__ {
                 spi0_pins: spi0_pins {
-                  brcm,pins = <9 10 11>;
+                  brcm,pins = <8 9 10 11>;
                   brcm,function = <4>; /* ALT0 */
                 };
               };
