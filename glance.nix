@@ -9,7 +9,7 @@ let
     mkdir -p $out/waveshare_epd
     cp ${./glance/glance.py} $out/glance.py
     cp ${./glance/waveshare_epd/__init__.py} $out/waveshare_epd/__init__.py
-    cp ${./glance/waveshare_epd/epd2in7_V2.py} $out/waveshare_epd/epd2in7_V2.py
+    cp ${./glance/waveshare_epd/epd2in7.py} $out/waveshare_epd/epd2in7.py
     cp ${./glance/waveshare_epd/epdconfig.py} $out/waveshare_epd/epdconfig.py
   '';
 in
