@@ -29,7 +29,7 @@ in
           / {
             compatible = "brcm,bcm2837";
             fragment@0 {
-              target = <&spi0>;
+              target-path = "/soc/spi@7e204000";
               __overlay__ {
                 status = "okay";
                 #address-cells = <1>;
