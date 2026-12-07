@@ -15,6 +15,7 @@ let
 in
 {
   networking.hostName = "glance";
+  time.timeZone = "America/Los_Angeles";
 
   # Enable SPI0 (/dev/spidev0.0) in the mainline Linux device tree for Waveshare 2.7" e-Paper HAT V2
   hardware.enableRedistributableFirmware = true;
