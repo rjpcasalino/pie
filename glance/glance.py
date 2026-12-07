@@ -268,15 +268,23 @@ def main():
         return
 
     import gpiod
+    from gpiod.line import Bias, Direction, Edge
     from epd2in7_v2 import EPD2in7V2
 
     epd = EPD2in7V2()
-    chip = gpiod.Chip("/dev/gpiochip0")
-    btn_lines = {}
-    for pin, action in BTN_PINS.items():
-        ln = chip.get_line(pin)
-        ln.request(consumer="seattle-glance-btn", type=gpiod.LINE_REQ_EV_FALLING_EDGE, flags=gpiod.LINE_REQ_FLAG_BIAS_PULL_UP)
-        btn_lines[pin] = (ln, action)
+    btn_req = gpiod.request_lines(
+        "/dev/gpiochip0",
+        consumer="seattle-glance-btn",
+        config={
+            pin: gpiod.LineSettings(
+                direction=Direction.INPUT,
+                edge_detection=Edge.FALLING,
+                bias=Bias.PULL_UP,
+                debounce_period=datetime.timedelta(milliseconds=50),
+            )
+            for pin in BTN_PINS
+        },
+    )
 
     view = "today"
     last_fetch = time.monotonic()
@@ -296,9 +304,11 @@ def main():
                 last_fetch = now
                 paint()
 
-            for pin, (ln, action) in btn_lines.items():
-                if ln.event_wait(sec=0, nsec=50_000_000):
-                    ln.event_read()
+            if btn_req.wait_edge_events(timeout=0.5):
+                for ev in btn_req.read_edge_events():
+                    action = BTN_PINS.get(ev.line_offset)
+                    if not action:
+                        continue
                     if action == "refresh":
                         data = fetch_all_data()
                         last_fetch = time.monotonic()
@@ -307,8 +317,7 @@ def main():
                     paint()
     finally:
         epd.close()
-        for ln, _ in btn_lines.values():
-            ln.release()
+        btn_req.release()
 
 
 if __name__ == "__main__":
