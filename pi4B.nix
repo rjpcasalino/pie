@@ -21,6 +21,7 @@ let
     # All 5 modes = persistent Chromium tabs on Sway workspace 1
     # Mode 2 is porthole-tv (lightweight Go + mpv backend at 127.0.0.1:8097),
     # replacing the ~1.35 GB QtWebEngine jellyfin-desktop process.
+    ${pkgs.procps}/bin/pkill -x mpv 2>/dev/null || true
     ${pkgs.sway}/bin/swaymsg "workspace number 1" >/dev/null 2>&1 || true
 
     # If Chromium isn't running with CDP yet, start it with all 5 web tabs
@@ -182,7 +183,8 @@ in
     # instead of covering bottom inputs like Open WebUI's chat box
     for_window [app_id="chromium-browser"] border none
     for_window [class="Chromium-browser"] border none
-    for_window [app_id="mpv"] fullscreen enable, border none
+    assign [app_id="mpv"] workspace number 2
+    for_window [app_id="mpv"] fullscreen disable, border none
     for_window [app_id="foot"] floating enable, resize set 800 500, move position center
     # Bare-bones Go + mpv Live TV & Jellyfin backend (127.0.0.1:8097)
     exec /home/rjpc/.local/bin/porthole-tv
