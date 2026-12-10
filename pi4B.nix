@@ -18,19 +18,12 @@ let
 
     echo "$MODE" > "$STATE_FILE"
 
-    # Mode 2 = native Jellyfin Desktop (mpv-backed) on Sway workspace 2
-    if [ "$MODE" = "2" ]; then
-      ${pkgs.sway}/bin/swaymsg "workspace number 2" >/dev/null 2>&1 || true
-      if ! ${pkgs.procps}/bin/pgrep -f jellyfin-desktop >/dev/null 2>&1; then
-        ${pkgs.jellyfin-media-player}/bin/jellyfin-desktop &
-      fi
-      exit 0
-    fi
-
-    # Modes 1, 3, 4, 5 = persistent Chromium tabs on Sway workspace 1
+    # All 5 modes = persistent Chromium tabs on Sway workspace 1
+    # Mode 2 is porthole-tv (lightweight Go + mpv backend at 127.0.0.1:8097),
+    # replacing the ~1.35 GB QtWebEngine jellyfin-desktop process.
     ${pkgs.sway}/bin/swaymsg "workspace number 1" >/dev/null 2>&1 || true
 
-    # If Chromium isn't running with CDP yet, start it with the 4 web tabs
+    # If Chromium isn't running with CDP yet, start it with all 5 web tabs
     if ! ${pkgs.curl}/bin/curl -sf http://127.0.0.1:9222/json/list >/dev/null 2>&1; then
       ${pkgs.psmisc}/bin/killall -q chromium-browser || true
       ${pkgs.psmisc}/bin/killall -q chromium || true
@@ -50,6 +43,7 @@ let
         --remote-debugging-port=9222 \
         --alsa-output-device=default \
         "https://dash.home.arpa" \
+        "http://127.0.0.1:8097" \
         "https://photos.home.arpa" \
         "https://yang.home.arpa" \
         "https://status.home.arpa" &
@@ -59,6 +53,7 @@ let
     # Match the target URL substring and activate its tab instantly via CDP
     case "$MODE" in
       1) MATCH="dash.home.arpa" ;;
+      2) MATCH="127.0.0.1:8097" ;;
       3) MATCH="photos.home.arpa" ;;
       4) MATCH="yang.home.arpa" ;;
       5) MATCH="status.home.arpa" ;;
@@ -82,6 +77,7 @@ in
   };
 
   networking.hostName = lib.mkForce "porthole";
+  powerManagement.cpuFreqGovernor = "performance";
   time.timeZone = lib.mkForce "America/Los_Angeles";
 
   # Use LAN DNS (rock + bufflehead) so *.home.arpa resolves
@@ -89,7 +85,7 @@ in
   networking.networkmanager.insertNameservers = [ "192.168.12.80" "192.168.12.122" ];
 
   security.pki.certificateFiles = [ ./certs/rock-ca.crt ];
-  users.users.rjpc.extraGroups = [ "input" ];
+  users.users.rjpc.extraGroups = [ "input" "video" "render" ];
 
   # Disable X11 / LightDM defaults inherited from common.nix
   services.xserver.enable = lib.mkForce false;
@@ -131,7 +127,7 @@ in
     lisgd # Touchscreen edge-swipe gesture daemon
     wvkbd # Wayland on-screen keyboard
     waybar # Slim top touch bar for 1-tap mode switching & keyboard toggle
-    jellyfin-media-player # Native mpv-backed Jellyfin client for smooth Pi 4 playback
+    mpv # Lightweight hardware-accelerated Wayland video player for porthole-tv
     jq # JSON helper for CDP tab switching
     launch-kiosk
   ];
@@ -186,11 +182,10 @@ in
     # instead of covering bottom inputs like Open WebUI's chat box
     for_window [app_id="chromium-browser"] border none
     for_window [class="Chromium-browser"] border none
-    assign [app_id="org.jellyfin.JellyfinDesktop"] workspace number 2
-    assign [title="Jellyfin.*"] workspace number 2
-    for_window [app_id="org.jellyfin.JellyfinDesktop"] fullscreen disable, border none
-    for_window [title="Jellyfin.*"] fullscreen disable, border none
+    for_window [app_id="mpv"] fullscreen enable, border none
     for_window [app_id="foot"] floating enable, resize set 800 500, move position center
+    # Bare-bones Go + mpv Live TV & Jellyfin backend (127.0.0.1:8097)
+    exec /home/rjpc/.local/bin/porthole-tv
     # On-screen keyboard (auto-shows on text focus, 200px tall on top layer; also toggled via bar ⌨ button)
     exec ${pkgs.wvkbd}/bin/wvkbd-mobintl --auto -L 200 --wayland-layer top
     # Slim top touch bar
@@ -320,7 +315,7 @@ in
     "d /mnt/usb/cache/chromium 0755 rjpc users -"
     "d /mnt/usb/backups 0755 rjpc users -"
     "d /home/rjpc/.local/share/jellyfin-desktop 0755 rjpc users -"
-    "f+ /home/rjpc/.local/share/jellyfin-desktop/mpv.conf 0644 rjpc users - cache=yes\\ndemuxer-max-bytes=150MiB\\ndemuxer-max-back-bytes=50MiB\\nstream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_delay_max=5\\n"
+    "f+ /home/rjpc/.local/share/jellyfin-desktop/mpv.conf 0644 rjpc users - profile=fast\\nhwdec=no\\nvd-lavc-fast=yes\\nvd-lavc-skiploopfilter=nonref\\ncache=yes\\ndemuxer-max-bytes=150MiB\\ndemuxer-max-back-bytes=50MiB\\nstream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_delay_max=5\\n"
   ];
 
   # Glances API v4 provided by ./pi-glances.nix for uniform Raspberry Pi model reporting
