@@ -24,7 +24,8 @@ let
     ${pkgs.procps}/bin/pkill -x mpv 2>/dev/null || true
     ${pkgs.sway}/bin/swaymsg "workspace number 1" >/dev/null 2>&1 || true
 
-    # If Chromium isn't running with CDP yet, start it with all 5 web tabs
+    # If Chromium isn't running with CDP yet, start it with only dash.home.arpa
+    # (other modes open lazily on demand via CDP to save ~600-800 MB RAM)
     if ! ${pkgs.curl}/bin/curl -sf http://127.0.0.1:9222/json/list >/dev/null 2>&1; then
       ${pkgs.psmisc}/bin/killall -q chromium-browser || true
       ${pkgs.psmisc}/bin/killall -q chromium || true
@@ -43,26 +44,24 @@ let
         --disk-cache-dir=/mnt/usb/cache/chromium \
         --remote-debugging-port=9222 \
         --alsa-output-device=default \
-        "https://dash.home.arpa" \
-        "http://127.0.0.1:8097" \
-        "https://photos.home.arpa" \
-        "https://yang.home.arpa" \
-        "https://status.home.arpa" &
+        "https://dash.home.arpa" &
       exit 0
     fi
 
-    # Match the target URL substring and activate its tab instantly via CDP
+    # Match the target URL substring and activate its tab (or open lazily via CDP)
     case "$MODE" in
-      1) MATCH="dash.home.arpa" ;;
-      2) MATCH="127.0.0.1:8097" ;;
-      3) MATCH="photos.home.arpa" ;;
-      4) MATCH="yang.home.arpa" ;;
-      5) MATCH="status.home.arpa" ;;
+      1) MATCH="dash.home.arpa";   URL="https://dash.home.arpa" ;;
+      2) MATCH="127.0.0.1:8097";   URL="http://127.0.0.1:8097" ;;
+      3) MATCH="photos.home.arpa"; URL="https://photos.home.arpa" ;;
+      4) MATCH="yang.home.arpa";   URL="https://yang.home.arpa" ;;
+      5) MATCH="status.home.arpa"; URL="https://status.home.arpa" ;;
     esac
 
     TAB_ID=$(${pkgs.curl}/bin/curl -sf http://127.0.0.1:9222/json/list | ${pkgs.jq}/bin/jq -r --arg m "$MATCH" 'first(.[] | select(.type=="page" and (.url | contains($m))) | .id) // empty')
     if [ -n "$TAB_ID" ]; then
       ${pkgs.curl}/bin/curl -sf "http://127.0.0.1:9222/json/activate/$TAB_ID" >/dev/null 2>&1 || true
+    else
+      ${pkgs.curl}/bin/curl -sf -X PUT "http://127.0.0.1:9222/json/new?$URL" >/dev/null 2>&1 || true
     fi
   '';
 in

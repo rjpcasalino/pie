@@ -12,6 +12,13 @@
     algorithm = "zstd";
   };
 
+  # Reduce SD card wear across all Pi nodes
+  boot.tmp.useTmpfs = lib.mkDefault true;
+  services.journald.settings.Journal = {
+    Storage = lib.mkDefault "volatile";
+    RuntimeMaxUse = lib.mkDefault "30M";
+  };
+
   sdImage = {
     # bzip2 compression takes loads of time with emulation, skip it. Enable this if you're low on space.
     compressImage = false;
@@ -25,9 +32,8 @@
       start_x = 0;
       # TODO:
       # check specs on pi4 and pi3Plus
-      # - Reduce allocation of VRAM to 16MB minimum for non-rotated (32MB for rotated)
-      gpu_mem = 64;
-      # read the above! Zeroes need 16
+      # - Reduce allocation of VRAM to 16MB minimum for headless Pis (set per-node)
+      #   Pi 4 allocates GPU memory dynamically; Pi 3/Zero 2 W headless nodes set gpu_mem = 16.
 
       # Configure display to 800x600 so it fits on most screens
       # * See: https://elinux.org/RPi_Configuration

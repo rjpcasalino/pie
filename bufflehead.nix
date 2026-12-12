@@ -598,6 +598,30 @@
     after = [ "network-online.target" ];
     wants = [ "network-online.target" ];
   };
+
+  # Reap orphaned VLC processes inside the threadfin container when no :34400 clients are connected
+  systemd.services.threadfin-vlc-reaper = {
+    description = "Reap stale VLC processes in Threadfin when no clients are connected";
+    path = [ pkgs.iproute2 pkgs.podman ];
+    serviceConfig.Type = "oneshot";
+    script = ''
+      if [ -z "$(ss -Htn state established '( sport = :34400 )')" ]; then
+        if podman exec threadfin pgrep -x vlc >/dev/null 2>&1; then
+          echo "No active :34400 clients; killing orphaned threadfin vlc processes"
+          podman exec threadfin pkill -9 -x vlc || true
+        fi
+      fi
+    '';
+  };
+  systemd.timers.threadfin-vlc-reaper = {
+    description = "Periodically reap orphaned Threadfin VLC processes";
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnBootSec = "5m";
+      OnUnitActiveSec = "5m";
+      Unit = "threadfin-vlc-reaper.service";
+    };
+  };
   boot.kernel.sysctl."net.ipv4.ip_nonlocal_bind" = 1;
 
   ## VAULTWARDEN PASSWORD MANAGER
@@ -759,6 +783,11 @@
       };
       service = {
         DISABLE_REGISTRATION = true;
+      };
+      repository = {
+        ENABLE_PUSH_CREATE_USER = true;
+        ENABLE_PUSH_CREATE_ORG = true;
+        DEFAULT_PUSH_CREATE_PRIVATE = true;
       };
     };
   };
@@ -1116,7 +1145,10 @@
           "::1 allow"
         ];
         private-domain = [ "home.arpa" ];
-        local-zone = [ ''"home.arpa." static'' ];
+        local-zone = [
+          ''"home.arpa." static''
+          ''"remocollob.com." always_nxdomain''
+        ];
         local-data = [
           ''"rock.home.arpa. IN A 192.168.12.80"''
           ''"bridge.home.arpa. IN A 192.168.12.212"''
@@ -1144,6 +1176,24 @@
           ''"porco.home.arpa. IN A 192.168.12.113"''
           ''"firetv.home.arpa. IN A 192.168.12.15"''
           ''"bonus-tv.home.arpa. IN A 192.168.12.118"''
+          ''"rock.home.arpa. IN AAAA 2001:470:b:68e::80"''
+          ''"zits.home.arpa. IN AAAA 2001:470:b:68e::58"''
+          ''"bufflehead.home.arpa. IN AAAA 2001:470:b:68e::122"''
+          ''"home.home.arpa. IN AAAA 2001:470:b:68e::122"''
+          ''"dash.home.arpa. IN AAAA 2001:470:b:68e::122"''
+          ''"status.home.arpa. IN AAAA 2001:470:b:68e::122"''
+          ''"kiwix.home.arpa. IN AAAA 2001:470:b:68e::122"''
+          ''"photos.home.arpa. IN AAAA 2001:470:b:68e::122"''
+          ''"immich.home.arpa. IN AAAA 2001:470:b:68e::122"''
+          ''"gallery.home.arpa. IN AAAA 2001:470:b:68e::122"''
+          ''"tv.home.arpa. IN AAAA 2001:470:b:68e::122"''
+          ''"watch.home.arpa. IN AAAA 2001:470:b:68e::122"''
+          ''"jellyfin.home.arpa. IN AAAA 2001:470:b:68e::122"''
+          ''"vault.home.arpa. IN AAAA 2001:470:b:68e::122"''
+          ''"git.home.arpa. IN AAAA 2001:470:b:68e::122"''
+          ''"sql.home.arpa. IN AAAA 2001:470:b:68e::122"''
+          ''"nintendo.home.arpa. IN AAAA 2001:470:b:68e::92"''
+          ''"porthole.home.arpa. IN AAAA 2001:470:b:68e::138"''
         ];
         tls-cert-bundle = "/etc/ssl/certs/ca-bundle.crt";
       };
@@ -1157,6 +1207,65 @@
           ];
         }
       ];
+    };
+  };
+
+  ## LAN UNIX MAIL RELAY (OpenSMTPD -> zits.home.arpa:25)
+  networking.interfaces.eno1.ipv6.addresses = [
+    {
+      address = "2001:470:b:68e::122";
+      prefixLength = 64;
+    }
+  ];
+  services.opensmtpd = {
+    enable = true;
+    setSendmail = true;
+    serverConfiguration = ''
+      listen on lo
+      action "to_zits" relay host smtp://192.168.12.58:25
+      action "local" mbox
+      match from local for domain { "zits", "zits.home.arpa" } action "to_zits"
+      match from local for local action "local"
+    '';
+  };
+
+  ## HE.NET IPv6 TUNNEL DDNS AUTO-UPDATER (every 5m, credentials in /etc/he-ddns.env)
+  systemd.services.he-ipv6-ddns = {
+    description = "Update Hurricane Electric 6in4 tunnel endpoint when public IPv4 changes";
+    after = [ "network-online.target" ];
+    wants = [ "network-online.target" ];
+    serviceConfig = {
+      Type = "oneshot";
+      EnvironmentFile = "/etc/he-ddns.env";
+    };
+    script = ''
+      IP=$(${pkgs.curl}/bin/curl -4 -sf --max-time 10 https://ifconfig.co | tr -d '[:space:]')
+      [ -n "$IP" ] || exit 0
+      PREV=$(cat /var/tmp/he-ddns.ip 2>/dev/null || true)
+      if [ "$IP" != "$PREV" ]; then
+        RES=$(${pkgs.curl}/bin/curl -4 -sf --max-time 15 "https://''${HE_USER}:''${HE_UPDATE_KEY}@ipv4.tunnelbroker.net/nic/update?hostname=''${HE_TUNNEL_ID}")
+        echo "HE.net DDNS update ($PREV -> $IP): $RES"
+        echo "$IP" > /var/tmp/he-ddns.ip
+        {
+          echo "From: root@bufflehead.home.arpa"
+          echo "To: rjpc@zits.home.arpa"
+          echo "Subject: [bufflehead] Public IPv4 changed: ''${PREV:-none} -> $IP"
+          echo ""
+          echo "Quantum Fiber public IPv4 rotated on $(date)."
+          echo "Previous IP: ''${PREV:-none}"
+          echo "New IP:      $IP"
+          echo "HE.net DDNS: $RES"
+        } | /run/wrappers/bin/sendmail -t || true
+      fi
+    '';
+  };
+  systemd.timers.he-ipv6-ddns = {
+    description = "Check public IPv4 for HE.net 6in4 tunnel every 1 minute";
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnBootSec = "1m";
+      OnUnitActiveSec = "1m";
+      Unit = "he-ipv6-ddns.service";
     };
   };
 

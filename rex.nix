@@ -126,6 +126,12 @@ let
 in
 {
   networking.hostName = "rex";
+
+  # Headless Pi 3B: reclaim GPU RAM and disable X11/LightDM
+  sdImage.extraFirmwareConfig.gpu_mem = 16;
+  services.xserver.enable = false;
+  services.xserver.displayManager.lightdm.enable = false;
+  services.xserver.windowManager.cwm.enable = false;
   networking.useDHCP = false;
 
   # Ensure mt7921u USB Wi-Fi firmware (mediatek/WIFI_RAM_CODE_MT7961_1.bin) is included,

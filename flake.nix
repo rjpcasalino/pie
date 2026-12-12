@@ -13,7 +13,7 @@
     # pinned to the PR head we tested. Switch to plain
     # "github:NixOS/nixos-hardware" once the PR is merged.
     nixos-hardware = {
-      url = "github:NixOS/nixos-hardware/5a198c74fde9157ed0785ddcfb64c03e2c7915b2";
+      url = "github:NixOS/nixos-hardware/9685e1092015b8db4417d5fd79f0865fe20c6cd1";
       inputs.nixpkgs.follows = "nixpkgs";
     };
   };

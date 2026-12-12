@@ -1048,10 +1048,17 @@ in
 EOF
         fi
         chown -h -R "$(stat -c '%u:%g' "$user_dir")" "$user_dir/.config/waybar" || true
+
+        # Link shared homelab OpenCode config
+        mkdir -p "$user_dir/.config/opencode"
+        ln -sf "/etc/xdg/opencode/opencode.jsonc" "$user_dir/.config/opencode/opencode.jsonc"
+        chown -h -R "$(stat -c '%u:%g' "$user_dir")" "$user_dir/.config/opencode" || true
       fi
     done
     rm -f /etc/static/xdg/hypr/hyprland.conf /etc/xdg/hypr/hyprland.conf
   '';
+
+  environment.etc."xdg/opencode/opencode.jsonc".source = ./opencode.jsonc;
 
   environment.etc."xdg/hypr/hyprland.lua".text = ''
     -- Hyprland configuration for ThinkPad X13s (arty)
@@ -1429,6 +1436,7 @@ EOF
     typst
     w3m
     newsboat
+    antigravity-cli
 
     # Media & Web (Wayland + Adreno 660 HW Accel)
     firefox

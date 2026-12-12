@@ -1,0 +1,92 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "yang/gemma4:31b",
+  "small_model": "zits/gpt-oss:20b",
+  "agent": {
+    "build": { "steps": 30 },
+    "plan": { "steps": 20 }
+  },
+  "mcp": {
+    "kiwix": {
+      "type": "local",
+      "command": ["mcp-kiwix"],
+      "enabled": true,
+      "environment": {
+        "KIWIX_BASE_URL": "http://bufflehead.home.arpa:8085"
+      }
+    },
+    "sentinel": {
+      "type": "local",
+      "command": ["mcp-sentinel"],
+      "enabled": false,
+      "environment": {
+        "ROCK_URL": "https://rock.home.arpa",
+        "ROCK_SSH_HOST": "rock"
+      }
+    },
+    "fetch": {
+      "type": "local",
+      "command": ["mcp-fetch"],
+      "enabled": false
+    }
+  },
+  "permission": {
+    "webfetch": "allow",
+    "bash": {
+      "curl *": "allow",
+      "wget *": "allow",
+      "ping *": "allow",
+      "dig *": "allow",
+      "nslookup *": "allow",
+      "nc *": "allow"
+    }
+  },
+  "provider": {
+    "zits": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "ZITS (Ollama, RX 7900 XT 20GB)",
+      "options": {
+        "baseURL": "http://zits.home.arpa:11434/v1"
+      },
+      "models": {
+        "gpt-oss:20b": {
+          "name": "GPT-OSS 20B MoE (~108 tok/s, 16k ctx, ~13.2 GiB VRAM)",
+          "reasoning": true,
+          "interleaved": { "field": "reasoning" },
+          "tools": true,
+          "limit": { "context": 16384, "output": 2048 }
+        }
+      }
+    },
+    "yang": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "YANG (Ollama, 2x RX 7600 XT 32GB)",
+      "options": {
+        "baseURL": "http://yang.home.arpa:11434/v1"
+      },
+      "models": {
+        "gemma4:31b": {
+          "name": "Gemma 4 31B Dense (~18 tok/s, 64k ctx, reasoning + vision + tools)",
+          "reasoning": true,
+          "interleaved": { "field": "reasoning" },
+          "tools": true,
+          "limit": { "context": 65536, "output": 16384 }
+        },
+        "homelab-gemma4:latest": {
+          "name": "Homelab Gemma 4 31B (with homelab system prompt)",
+          "reasoning": true,
+          "interleaved": { "field": "reasoning" },
+          "tools": true,
+          "limit": { "context": 65536, "output": 16384 }
+        },
+        "laguna-xs-2.1:latest": {
+          "name": "Laguna XS 2.1 MoE (~59 tok/s, 64k ctx, fast agentic coding)",
+          "reasoning": true,
+          "interleaved": { "field": "reasoning" },
+          "tools": true,
+          "limit": { "context": 65536, "output": 16384 }
+        }
+      }
+    }
+  }
+}
