@@ -1194,6 +1194,7 @@
           ''"git.home.arpa. IN AAAA 2001:470:b:68e::122"''
           ''"sql.home.arpa. IN AAAA 2001:470:b:68e::122"''
           ''"nintendo.home.arpa. IN AAAA 2001:470:b:68e::92"''
+          ''"porthole.home.arpa. IN A 192.168.12.138"''
           ''"porthole.home.arpa. IN AAAA 2001:470:b:68e::138"''
         ];
         tls-cert-bundle = "/etc/ssl/certs/ca-bundle.crt";
