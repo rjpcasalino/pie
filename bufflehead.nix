@@ -34,7 +34,7 @@
   '';
   networking.dhcpcd.runHook = ''
     if [ "$interface" = "eno1" ] && { [ "$reason" = "BOUND" ] || [ "$reason" = "REBOOT" ] || [ "$reason" = "RENEW" ] || [ "$reason" = "REBIND" ]; }; then
-      ${pkgs.iproute2}/bin/ip route replace 192.168.14.0/24 via 192.168.12.103 dev eno1
+      ${pkgs.iproute2}/bin/ip route replace 192.168.14.0/24 via 192.168.12.72 dev eno1
     fi
   '';
   networking.nameservers = [ "192.168.12.80" "127.0.0.1" ];
@@ -1171,6 +1171,7 @@
           ''"yang.home.arpa. IN A 192.168.12.69"''
           ''"zerocool.home.arpa. IN A 192.168.12.130"''
           ''"rex.home.arpa. IN A 192.168.12.103"''
+          ''"rexii.home.arpa. IN A 192.168.12.72"''
           ''"nintendo.home.arpa. IN A 192.168.12.92"''
           ''"arty.home.arpa. IN A 192.168.12.131"''
           ''"porco.home.arpa. IN A 192.168.12.113"''
@@ -1243,8 +1244,12 @@
       [ -n "$IP" ] || exit 0
       PREV=$(cat /var/tmp/he-ddns.ip 2>/dev/null || true)
       if [ "$IP" != "$PREV" ]; then
-        RES=$(${pkgs.curl}/bin/curl -4 -sf --max-time 15 "https://''${HE_USER}:''${HE_UPDATE_KEY}@ipv4.tunnelbroker.net/nic/update?hostname=''${HE_TUNNEL_ID}")
-        echo "HE.net DDNS update ($PREV -> $IP): $RES"
+        if ${pkgs.iputils}/bin/ping -6 -c 1 -W 3 2606:4700:4700::1111 >/dev/null 2>&1; then
+          RES="skipped (router DDNS already updated; IPv6 up)"
+        else
+          RES=$(${pkgs.curl}/bin/curl -4 -sf --max-time 15 "https://''${HE_USER}:''${HE_UPDATE_KEY}@ipv4.tunnelbroker.net/nic/update?hostname=''${HE_TUNNEL_ID}")
+        fi
+        echo "IPv4 change ($PREV -> $IP): $RES"
         echo "$IP" > /var/tmp/he-ddns.ip
         {
           echo "From: root@bufflehead.home.arpa"

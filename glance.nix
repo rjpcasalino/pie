@@ -104,8 +104,8 @@ in
 
   systemd.services.seattle-glance = {
     description = "Seattle Glance Board (Waveshare 2.7in e-Paper HAT V2)";
-    after = [ "network-online.target" ];
-    wants = [ "network-online.target" ];
+    after = [ "network-online.target" "time-sync.target" ];
+    wants = [ "network-online.target" "time-sync.target" ];
     wantedBy = [ "multi-user.target" ];
     environment = {
       GLANCE_FONT = "${pkgs.dejavu_fonts}/share/fonts/truetype/DejaVuSans.ttf";
