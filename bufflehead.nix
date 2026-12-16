@@ -752,7 +752,39 @@
         tls /etc/ssl/ca/wildcard.fullchain.crt /etc/ssl/ca/wildcard.key
         reverse_proxy 127.0.0.1:5050
       }
+
+      ha.home.arpa {
+        tls /etc/ssl/ca/wildcard.fullchain.crt /etc/ssl/ca/wildcard.key
+        reverse_proxy 127.0.0.1:8123
+      }
     '';
+  };
+
+  ## HOME ASSISTANT — LOCAL SMART HOME HUB (https://ha.home.arpa)
+  services.home-assistant = {
+    enable = true;
+    configWritable = true;
+    extraComponents = [
+      "default_config"
+      "alexa_devices"
+      "lutron_caseta"
+      "switchbot"
+      "heos"
+      "rachio"
+      "brother"
+      "esphome"
+      "met"
+      "isal"
+    ];
+    config = {
+      default_config = {};
+      http = {
+        server_host = "127.0.0.1";
+        server_port = 8123;
+        use_x_forwarded_for = true;
+        trusted_proxies = [ "127.0.0.1" "::1" ];
+      };
+    };
   };
 
   ## PGADMIN 4 — POSTGRESQL WEB UI (https://sql.home.arpa, replaces rock-sql)
@@ -904,6 +936,13 @@
               icon = "jellyfin.png";
               href = "https://watch.home.arpa";
               description = "Media & Live TV Server (Fire TV: :8096, Quick Sync)";
+            };
+          }
+          {
+            "Home Assistant" = {
+              icon = "home-assistant.png";
+              href = "https://ha.home.arpa";
+              description = "Local Smart Home Hub (Lutron, SwitchBot, HEOS, Plugs)";
             };
           }
         ];
@@ -1193,6 +1232,8 @@
           ''"vault.home.arpa. IN AAAA 2001:470:b:68e::122"''
           ''"git.home.arpa. IN AAAA 2001:470:b:68e::122"''
           ''"sql.home.arpa. IN AAAA 2001:470:b:68e::122"''
+          ''"ha.home.arpa. IN A 192.168.12.122"''
+          ''"ha.home.arpa. IN AAAA 2001:470:b:68e::122"''
           ''"nintendo.home.arpa. IN AAAA 2001:470:b:68e::92"''
           ''"porthole.home.arpa. IN A 192.168.12.138"''
           ''"porthole.home.arpa. IN AAAA 2001:470:b:68e::138"''
@@ -1279,6 +1320,36 @@
       OnBootSec = "1m";
       OnUnitActiveSec = "1m";
       Unit = "he-ipv6-ddns.service";
+    };
+  };
+
+  ## ASUS ROUTER IPv6 MSS CLAMPING + FLAKEHUB FAST-FAILOVER (every 5m, survives router reboots)
+  systemd.services.asus-ipv6-rules = {
+    description = "Ensure ASUS router v6tun0 MSS clamping (1400) and FlakeHub IPv6 fast-reject rules exist";
+    after = [ "network-online.target" ];
+    wants = [ "network-online.target" ];
+    serviceConfig = {
+      Type = "oneshot";
+      User = "rjpc";
+    };
+    script = ''
+      ${pkgs.openssh}/bin/ssh -o BatchMode=yes -o ConnectTimeout=5 rjpc@192.168.12.1 '
+        ip6tables -t mangle -C FORWARD -o v6tun0 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1400 2>/dev/null || \
+          ip6tables -t mangle -I FORWARD 1 -o v6tun0 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1400
+        ip6tables -t mangle -C FORWARD -i v6tun0 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1400 2>/dev/null || \
+          ip6tables -t mangle -I FORWARD 1 -i v6tun0 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1400
+        ip6tables -C FORWARD -d 2606:c220:6000::1 -j REJECT --reject-with icmp6-addr-unreachable 2>/dev/null || \
+          ip6tables -I FORWARD 1 -d 2606:c220:6000::1 -j REJECT --reject-with icmp6-addr-unreachable
+      '
+    '';
+  };
+  systemd.timers.asus-ipv6-rules = {
+    description = "Re-assert ASUS router IPv6 MSS clamping and FlakeHub fast-reject every 5 minutes";
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnBootSec = "2m";
+      OnUnitActiveSec = "5m";
+      Unit = "asus-ipv6-rules.service";
     };
   };
 
