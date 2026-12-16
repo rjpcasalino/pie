@@ -962,7 +962,7 @@
         "LAN Fleet Health" = [
           {
             "bufflehead (NUC8)" = {
-              icon = "glances.png";
+              icon = "mdi-server-network-#38bdf8";
               href = "http://192.168.12.122:61208";
               widget = {
                 type = "glances";
@@ -974,7 +974,7 @@
           }
           {
             "zits (Workstation)" = {
-              icon = "glances.png";
+              icon = "nixos.png";
               href = "http://192.168.12.58:61208";
               widget = {
                 type = "glances";
@@ -986,7 +986,7 @@
           }
           {
             "porthole (Pi 4B)" = {
-              icon = "glances.png";
+              icon = "mdi-television-classic-#a78bfa";
               href = "http://192.168.12.138:61208";
               widget = {
                 type = "glances";
@@ -998,7 +998,7 @@
           }
           {
             "YANG (AI Host)" = {
-              icon = "glances.png";
+              icon = "mdi-brain-#f472b6";
               href = "http://192.168.12.69:61208";
               widget = {
                 type = "glances";
@@ -1009,12 +1009,12 @@
             };
           }
           {
-            "rex (Pi)" = {
-              icon = "glances.png";
-              href = "http://192.168.12.103:61208";
+            "rexII (OrangePi Zero2)" = {
+              icon = "mdi-router-wireless-#fb923c";
+              href = "http://192.168.12.72:61208";
               widget = {
                 type = "glances";
-                url = "http://192.168.12.103:61208";
+                url = "http://192.168.12.72:61208";
                 version = 4;
                 metric = "info";
               };
@@ -1022,7 +1022,7 @@
           }
           {
             "rock (OpenBSD)" = {
-              icon = "glances.png";
+              icon = "si-openbsd-#F2CA30";
               href = "http://192.168.12.80:61208";
               widget = {
                 type = "glances";
@@ -1034,7 +1034,7 @@
           }
           {
             "nintendo (TV Pi)" = {
-              icon = "glances.png";
+              icon = "mdi-antenna-#4ade80";
               href = "http://192.168.12.92:61208";
               widget = {
                 type = "glances";
@@ -1046,11 +1046,11 @@
           }
           {
             "glance (E-Ink Pi)" = {
-              icon = "glances.png";
-              href = "http://192.168.12.47:61208";
+              icon = "mdi-tablet-dashboard-#e2e8f0";
+              href = "http://glance.home.arpa:61208";
               widget = {
                 type = "glances";
-                url = "http://192.168.12.47:61208";
+                url = "http://glance.home.arpa:61208";
                 version = 4;
                 metric = "info";
               };
@@ -1196,6 +1196,9 @@
           ''"nintendo.home.arpa. IN AAAA 2001:470:b:68e::92"''
           ''"porthole.home.arpa. IN A 192.168.12.138"''
           ''"porthole.home.arpa. IN AAAA 2001:470:b:68e::138"''
+          ''"rexii.home.arpa. IN AAAA 2001:470:b:68e::72"''
+          ''"glance.home.arpa. IN A 192.168.12.217"''
+          ''"glance.home.arpa. IN AAAA 2001:470:b:68e::217"''
         ];
         tls-cert-bundle = "/etc/ssl/certs/ca-bundle.crt";
       };
@@ -1219,6 +1222,10 @@
       prefixLength = 64;
     }
   ];
+  networking.defaultGateway6 = {
+    address = "fe80::ce28:aaff:fee7:afe0";
+    interface = "eno1";
+  };
   services.opensmtpd = {
     enable = true;
     setSendmail = true;
