@@ -1008,7 +1008,7 @@
           {
             "bufflehead (NUC8)" = {
               icon = "mdi-server-network-#38bdf8";
-              href = "http://192.168.12.122:61208";
+              href = "https://ssh.home.arpa/?arg=bufflehead";
               widget = {
                 type = "glances";
                 url = "http://127.0.0.1:61208";
@@ -1144,6 +1144,149 @@
         ];
       }
     ];
+    customCSS = ''
+      #homelab-ssh-panel {
+        position: fixed;
+        right: 24px;
+        bottom: 24px;
+        width: 780px;
+        height: 480px;
+        min-width: 360px;
+        min-height: 240px;
+        max-width: 96vw;
+        max-height: 92vh;
+        background: #0f172a;
+        border: 1px solid #334155;
+        border-radius: 10px;
+        box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65);
+        z-index: 9999;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        resize: both;
+      }
+      #homelab-ssh-panel.minimized {
+        height: 38px !important;
+        min-height: 38px;
+        width: 280px !important;
+        resize: none;
+      }
+      #homelab-ssh-panel.minimized iframe {
+        display: none;
+      }
+      #homelab-ssh-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 8px 12px;
+        background: #1e293b;
+        color: #e2e8f0;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: move;
+        user-select: none;
+        border-bottom: 1px solid #334155;
+      }
+      #homelab-ssh-controls {
+        display: flex;
+        gap: 6px;
+      }
+      #homelab-ssh-controls button {
+        background: #334155;
+        color: #e2e8f0;
+        border: none;
+        border-radius: 5px;
+        width: 24px;
+        height: 22px;
+        cursor: pointer;
+        font-size: 13px;
+        line-height: 1;
+      }
+      #homelab-ssh-controls button:hover {
+        background: #475569;
+      }
+      #homelab-ssh-frame {
+        flex: 1;
+        width: 100%;
+        border: none;
+        background: #000;
+      }
+    '';
+    customJS = ''
+      (function () {
+        if (window.__homelabSshPanelInit) return;
+        window.__homelabSshPanelInit = true;
+
+        function openTerminal(url) {
+          const parsed = new URL(url, window.location.href);
+          const host = parsed.searchParams.get("arg") || "bufflehead";
+          let panel = document.getElementById("homelab-ssh-panel");
+          if (!panel) {
+            panel = document.createElement("div");
+            panel.id = "homelab-ssh-panel";
+            panel.innerHTML =
+              '<div id="homelab-ssh-header">' +
+              '  <span id="homelab-ssh-title"></span>' +
+              '  <div id="homelab-ssh-controls">' +
+              '    <button id="homelab-ssh-min" title="Minimize / Restore">_</button>' +
+              '    <button id="homelab-ssh-pop" title="Open in new tab">↗</button>' +
+              '    <button id="homelab-ssh-close" title="Close">×</button>' +
+              '  </div>' +
+              '</div>' +
+              '<iframe id="homelab-ssh-frame" allow="clipboard-read; clipboard-write"></iframe>';
+            document.body.appendChild(panel);
+
+            const header = document.getElementById("homelab-ssh-header");
+            let dragging = false, sx = 0, sy = 0, ox = 0, oy = 0;
+            header.addEventListener("mousedown", (e) => {
+              if (e.target.tagName === "BUTTON") return;
+              dragging = true;
+              const r = panel.getBoundingClientRect();
+              panel.style.left = r.left + "px";
+              panel.style.top = r.top + "px";
+              panel.style.right = "auto";
+              panel.style.bottom = "auto";
+              sx = e.clientX; sy = e.clientY; ox = r.left; oy = r.top;
+              document.getElementById("homelab-ssh-frame").style.pointerEvents = "none";
+            });
+            window.addEventListener("mousemove", (e) => {
+              if (!dragging) return;
+              panel.style.left = Math.max(0, ox + (e.clientX - sx)) + "px";
+              panel.style.top = Math.max(0, oy + (e.clientY - sy)) + "px";
+            });
+            window.addEventListener("mouseup", () => {
+              if (!dragging) return;
+              dragging = false;
+              const fr = document.getElementById("homelab-ssh-frame");
+              if (fr) fr.style.pointerEvents = "auto";
+            });
+
+            document.getElementById("homelab-ssh-min").onclick = () => {
+              panel.classList.toggle("minimized");
+            };
+            document.getElementById("homelab-ssh-close").onclick = () => {
+              panel.remove();
+            };
+          }
+          panel.classList.remove("minimized");
+          document.getElementById("homelab-ssh-title").textContent = "SSH · " + host;
+          document.getElementById("homelab-ssh-pop").onclick = () => window.open(url, "_blank");
+          document.getElementById("homelab-ssh-frame").src = url;
+        }
+
+        document.addEventListener("click", (e) => {
+          if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+          const a = e.target.closest && e.target.closest("a[href]");
+          if (!a) return;
+          if (a.href.startsWith("https://ssh.home.arpa")) {
+            e.preventDefault();
+            e.stopPropagation();
+            openTerminal(a.href);
+          }
+        }, true);
+      })();
+    '';
   };
 
   # Browser-based SSH terminal (https://ssh.home.arpa/?arg=<host>)
