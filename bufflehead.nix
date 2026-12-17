@@ -841,6 +841,7 @@
         "Home Services & Media" = { style = "row"; columns = 3; };
         "AI & Compute" = { style = "row"; columns = 3; };
         "Observability & Tools" = { style = "row"; columns = 3; };
+        "1AngryPerson (Secondary ISP)" = { style = "row"; columns = 3; };
         "LAN Fleet Health" = { style = "row"; columns = 2; };
       };
     };
@@ -1093,6 +1094,37 @@
                 version = 4;
                 metric = "info";
               };
+            };
+          }
+        ];
+      }
+      {
+        "1AngryPerson (Secondary ISP)" = [
+          {
+            "arcade (Dual-Homed Bridge)" = {
+              icon = "mdi-bridge-#38bdf8";
+              href = "http://192.168.12.178:61208";
+              description = "OrangePi Zero2 · 192.168.12.178 ↔ 192.168.8.143";
+              widget = {
+                type = "glances";
+                url = "http://192.168.12.178:61208";
+                version = 4;
+                metric = "info";
+              };
+            };
+          }
+          {
+            "Congressional Record (EPUB3)" = {
+              icon = "mdi-book-open-page-variant-#fbbf24";
+              href = "http://192.168.12.178:8088/";
+              description = "Daily GovInfo EPUB3 Archive & OPDS (/opds)";
+            };
+          }
+          {
+            "GL.iNet Beryl AX (Repeater)" = {
+              icon = "mdi-router-wireless-#a78bfa";
+              href = "http://192.168.8.1";
+              description = "2.4 GHz Repeater → Xfinity 10.0.0.1 (SSH -L via arcade)";
             };
           }
         ];
