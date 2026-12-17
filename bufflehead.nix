@@ -753,6 +753,11 @@
         reverse_proxy 127.0.0.1:5050
       }
 
+      ssh.home.arpa {
+        tls /etc/ssl/ca/wildcard.fullchain.crt /etc/ssl/ca/wildcard.key
+        reverse_proxy 127.0.0.1:7681
+      }
+
       ha.home.arpa {
         tls /etc/ssl/ca/wildcard.fullchain.crt /etc/ssl/ca/wildcard.key
         reverse_proxy 127.0.0.1:8123
@@ -1015,7 +1020,7 @@
           {
             "zits (Workstation)" = {
               icon = "nixos.png";
-              href = "http://192.168.12.58:61208";
+              href = "https://ssh.home.arpa/?arg=zits";
               widget = {
                 type = "glances";
                 url = "http://192.168.12.58:61208";
@@ -1027,7 +1032,7 @@
           {
             "porthole (Pi 4B)" = {
               icon = "mdi-television-classic-#a78bfa";
-              href = "http://192.168.12.138:61208";
+              href = "https://ssh.home.arpa/?arg=porthole";
               widget = {
                 type = "glances";
                 url = "http://192.168.12.138:61208";
@@ -1039,7 +1044,7 @@
           {
             "YANG (AI Host)" = {
               icon = "mdi-brain-#f472b6";
-              href = "http://192.168.12.69:61208";
+              href = "https://ssh.home.arpa/?arg=yang";
               widget = {
                 type = "glances";
                 url = "http://192.168.12.69:61208";
@@ -1051,7 +1056,7 @@
           {
             "rexII (OrangePi Zero2)" = {
               icon = "mdi-router-wireless-#fb923c";
-              href = "http://192.168.12.72:61208";
+              href = "https://ssh.home.arpa/?arg=rexii";
               widget = {
                 type = "glances";
                 url = "http://192.168.12.72:61208";
@@ -1063,7 +1068,7 @@
           {
             "rock (OpenBSD)" = {
               icon = "si-openbsd-#F2CA30";
-              href = "http://192.168.12.80:61208";
+              href = "https://ssh.home.arpa/?arg=rock";
               widget = {
                 type = "glances";
                 url = "http://192.168.12.80:61208";
@@ -1075,7 +1080,7 @@
           {
             "nintendo (TV Pi)" = {
               icon = "mdi-antenna-#4ade80";
-              href = "http://192.168.12.92:61208";
+              href = "https://ssh.home.arpa/?arg=nintendo";
               widget = {
                 type = "glances";
                 url = "http://192.168.12.92:61208";
@@ -1087,7 +1092,7 @@
           {
             "glance (E-Ink Pi)" = {
               icon = "mdi-tablet-dashboard-#e2e8f0";
-              href = "http://glance.home.arpa:61208";
+              href = "https://ssh.home.arpa/?arg=glance";
               widget = {
                 type = "glances";
                 url = "http://glance.home.arpa:61208";
@@ -1103,7 +1108,7 @@
           {
             "arcade (Dual-Homed Bridge)" = {
               icon = "mdi-bridge-#38bdf8";
-              href = "http://192.168.12.178:61208";
+              href = "https://ssh.home.arpa/?arg=arcade";
               description = "OrangePi Zero2 · 192.168.12.178 ↔ 192.168.8.143";
               widget = {
                 type = "glances";
@@ -1139,6 +1144,45 @@
         ];
       }
     ];
+  };
+
+  # Browser-based SSH terminal (https://ssh.home.arpa/?arg=<host>)
+  systemd.services.ttyd-ssh = let
+    sshJump = pkgs.writeShellScript "ssh-jump" ''
+      set -euo pipefail
+      host="''${1:-bufflehead}"
+      case "$host" in
+        bufflehead) exec ${pkgs.bashInteractive}/bin/bash -l ;;
+        zits)       target="rjpc@zits.home.arpa" ;;
+        porthole)   target="rjpc@porthole.home.arpa" ;;
+        yang)       target="rjpc@yang.home.arpa" ;;
+        rexii)      target="root@rexii.home.arpa" ;;
+        rock)       target="rjpc@rock.home.arpa" ;;
+        nintendo)   target="vrc@nintendo.home.arpa" ;;
+        glance)     target="rjpc@glance.home.arpa" ;;
+        arcade)     target="root@192.168.12.178" ;;
+        *)
+          echo "Unknown host: $host"
+          echo "Allowed: bufflehead, zits, porthole, yang, rexii, rock, nintendo, glance, arcade"
+          sleep 5
+          exit 1
+          ;;
+      esac
+      echo "Connecting to $target..."
+      exec ${pkgs.openssh}/bin/ssh -o StrictHostKeyChecking=accept-new "$target"
+    '';
+  in {
+    description = "ttyd Web SSH Terminal (ssh.home.arpa)";
+    after = [ "network-online.target" ];
+    wants = [ "network-online.target" ];
+    wantedBy = [ "multi-user.target" ];
+    serviceConfig = {
+      User = "rjpc";
+      Group = "users";
+      ExecStart = "${pkgs.ttyd}/bin/ttyd -i 127.0.0.1 -p 7681 -W -a -t fontSize=14 -t 'titleFixed=Homelab SSH' ${sshJump}";
+      Restart = "always";
+      RestartSec = 3;
+    };
   };
 
   ## GLANCES — LIGHTWEIGHT SYSTEM TELEMETRY API & WEB UI (:61208)
@@ -1227,6 +1271,7 @@
           ''"bufflehead.home.arpa. IN A 192.168.12.122"''
           ''"home.home.arpa. IN A 192.168.12.122"''
           ''"dash.home.arpa. IN A 192.168.12.122"''
+          ''"ssh.home.arpa. IN A 192.168.12.122"''
           ''"status.home.arpa. IN A 192.168.12.122"''
           ''"git.home.arpa. IN A 192.168.12.122"''
           ''"sql.home.arpa. IN A 192.168.12.122"''
@@ -1253,6 +1298,7 @@
           ''"bufflehead.home.arpa. IN AAAA 2001:470:b:68e::122"''
           ''"home.home.arpa. IN AAAA 2001:470:b:68e::122"''
           ''"dash.home.arpa. IN AAAA 2001:470:b:68e::122"''
+          ''"ssh.home.arpa. IN AAAA 2001:470:b:68e::122"''
           ''"status.home.arpa. IN AAAA 2001:470:b:68e::122"''
           ''"kiwix.home.arpa. IN AAAA 2001:470:b:68e::122"''
           ''"photos.home.arpa. IN AAAA 2001:470:b:68e::122"''
