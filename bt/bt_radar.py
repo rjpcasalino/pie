@@ -368,8 +368,13 @@ class BLECoordinator:
             pass
         await asyncio.sleep(0.35)
 
+    def _has_connected_effect(self) -> bool:
+        return any(e.get("connected") for e in self.active_effects.values())
+
     def _resume_scan(self) -> None:
         assert self._pause_req is not None and self._resume_ok is not None
+        if self._has_connected_effect():
+            return
         self._pause_req.clear()
         self._resume_ok.set()
 
@@ -412,13 +417,12 @@ class BLECoordinator:
                         await asyncio.sleep(0.15)
                         await client.write_gatt_char(SILABS_LIGHT_STATE_UUID, _fancylink_brightness(100, trans=4), response=True)
                         await asyncio.sleep(0.15)
+                        if mac in self.active_effects:
+                            self.active_effects[mac]["connected"] = True
+                            self.active_effects[mac]["last_error"] = ""
                         log.info("Xmas cycle connected to %s on %s", mac, hci)
                     finally:
                         self._resume_scan()
-
-                if mac in self.active_effects:
-                    self.active_effects[mac]["connected"] = True
-                    self.active_effects[mac]["last_error"] = ""
 
                 while client and client.is_connected:
                     cname, cx, cy = XMAS_PALETTE_XY[idx % len(XMAS_PALETTE_XY)]
@@ -452,6 +456,7 @@ class BLECoordinator:
                         pass
                 if mac in self.active_effects:
                     self.active_effects[mac]["connected"] = False
+                self._resume_scan()
 
     def _start_xmas_on_loop(self, mac: str, interval: float = 2.5, transition: int = 10, phase: int = 0, persist: bool = True) -> dict[str, Any]:
         assert self.loop is not None
@@ -498,6 +503,7 @@ class BLECoordinator:
                     await asyncio.wait_for(asyncio.shield(task), timeout=3.0)
                 except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
                     pass
+            self._resume_scan()
             return {"ok": True, "action": "silabs_light_xmas_stop", "mac": mac}
         return asyncio.run_coroutine_threadsafe(_stop(), self.loop).result(timeout=10.0)
 
