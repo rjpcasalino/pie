@@ -308,6 +308,8 @@ class BLECoordinator:
         self._scan_paused: asyncio.Event | None = None
         self._resume_ok: asyncio.Event | None = None
         self._effect_tasks: dict[str, asyncio.Task] = {}
+        self._effects_mgr_task: asyncio.Task | None = None
+        self._effects_dirty: asyncio.Event | None = None
         self.active_effects: dict[str, dict[str, Any]] = {}
 
     def refresh_ble_adapter(self) -> str | None:
@@ -369,7 +371,7 @@ class BLECoordinator:
         await asyncio.sleep(0.35)
 
     def _has_connected_effect(self) -> bool:
-        return any(e.get("connected") for e in self.active_effects.values())
+        return bool(self.active_effects)
 
     def _resume_scan(self) -> None:
         assert self._pause_req is not None and self._resume_ok is not None
@@ -378,92 +380,167 @@ class BLECoordinator:
         self._pause_req.clear()
         self._resume_ok.set()
 
-    async def _xmas_cycle_loop(self, mac: str, interval: float = 2.5, transition: int = 10, phase: int = 0) -> None:
-        mac = mac.upper()
-        idx = phase % len(XMAS_PALETTE_XY)
-        attempt = 0
-        while True:
-            client: BleakClient | None = None
-            try:
-                # If not seen recently after initial probe, wait passively while BleakScanner runs
-                if attempt > 0:
-                    dev_rec = self.store.devices.get(mac)
-                    age = (time.time() - dev_rec["last_seen"]) if dev_rec else 99999.0
-                    if age > 120.0:
-                        if mac in self.active_effects:
-                            self.active_effects[mac]["connected"] = False
-                            self.active_effects[mac]["current_color"] = "Waiting for device in range..."
-                        await asyncio.sleep(5.0)
-                        continue
+    async def _effects_manager_loop(self) -> None:
+        """Single coordinated loop managing all active persistent light shows without scan collisions."""
+        clients: dict[str, BleakClient] = {}
+        global_step = 0
+        last_discover_ts = 0.0
 
-                attempt += 1
-                assert self._op_lock is not None
-                async with self._op_lock:
-                    await self._pause_scan_briefly()
-                    try:
+        async def _close_client(m: str) -> None:
+            cl = clients.pop(m, None)
+            if cl is not None:
+                try:
+                    if cl.is_connected:
+                        await cl.disconnect()
+                except Exception:
+                    pass
+            if m in self.active_effects:
+                self.active_effects[m]["connected"] = False
+
+        try:
+            while True:
+                if not self.active_effects:
+                    for m in list(clients.keys()):
+                        await _close_client(m)
+                    self._resume_scan()
+                    await asyncio.sleep(0.5)
+                    continue
+
+                # Disconnect any MACs that were stopped
+                for m in list(clients.keys()):
+                    if m not in self.active_effects:
+                        await _close_client(m)
+
+                # Prune dropped clients
+                for m, cl in list(clients.items()):
+                    if not cl.is_connected:
+                        await _close_client(m)
+
+                dirty = bool(self._effects_dirty and self._effects_dirty.is_set())
+                if dirty and self._effects_dirty:
+                    self._effects_dirty.clear()
+
+                unconnected = [m for m in list(self.active_effects.keys()) if m not in clients]
+                now = time.time()
+                need_discover = bool(unconnected) and (
+                    dirty
+                    or (not clients and (now - last_discover_ts) >= 6.0)
+                )
+
+                if need_discover:
+                    assert self._op_lock is not None
+                    async with self._op_lock:
+                        await self._pause_scan_briefly()
                         hci = self.store.ble_hci or self.refresh_ble_adapter()
                         if not hci:
-                            raise RuntimeError("No BLE adapter available")
+                            log.warning("Effects manager: no BLE adapter available")
+                            await asyncio.sleep(5.0)
+                            continue
+                        # Discover all unconnected targets in ONE single scan pass (zero concurrent scanning)
+                        found_devs: dict[str, Any] = {}
                         try:
-                            dev = await BleakScanner.find_device_by_address(mac, timeout=6.0, bluez={"adapter": hci})
-                        except TypeError:
-                            dev = await BleakScanner.find_device_by_address(mac, timeout=6.0, adapter=hci)
-                        if dev is None:
-                            raise RuntimeError(f"Not advertising in BLE range ({mac})")
-                        client = _make_bleak_client(dev, hci, timeout=12.0)
-                        await client.connect()
-                        # Power ON + 100% brightness at start of connection
-                        await client.write_gatt_char(SILABS_LIGHT_STATE_UUID, _fancylink_power(True), response=True)
-                        await asyncio.sleep(0.15)
-                        await client.write_gatt_char(SILABS_LIGHT_STATE_UUID, _fancylink_brightness(100, trans=4), response=True)
-                        await asyncio.sleep(0.15)
-                        if mac in self.active_effects:
-                            self.active_effects[mac]["connected"] = True
-                            self.active_effects[mac]["last_error"] = ""
-                        log.info("Xmas cycle connected to %s on %s", mac, hci)
-                    finally:
-                        self._resume_scan()
+                            try:
+                                devs = await BleakScanner.discover(timeout=6.0, bluez={"adapter": hci})
+                            except TypeError:
+                                devs = await BleakScanner.discover(timeout=6.0, adapter=hci)
+                            for d in devs:
+                                found_devs[d.address.upper()] = d
+                        except Exception as e:
+                            err_s = str(e)
+                            log.warning("Effects discovery error on %s: %s", hci, err_s)
+                            if "adapter '" in err_s.lower() or "notready" in err_s.lower():
+                                self.refresh_ble_adapter()
+                        last_discover_ts = time.time()
+                        await asyncio.sleep(0.4)
 
-                while client and client.is_connected:
-                    cname, cx, cy = XMAS_PALETTE_XY[idx % len(XMAS_PALETTE_XY)]
-                    pkt = _fancylink_color_xy(cx, cy, trans=transition)
-                    await client.write_gatt_char(SILABS_LIGHT_STATE_UUID, pkt, response=True)
-                    if mac in self.active_effects:
-                        self.active_effects[mac]["current_color"] = cname
-                        self.active_effects[mac]["steps"] = self.active_effects[mac].get("steps", 0) + 1
-                        self.active_effects[mac]["last_step_ts"] = time.time()
-                    idx = (idx + 1) % len(XMAS_PALETTE_XY)
-                    await asyncio.sleep(max(0.6, interval))
+                        for m in unconnected:
+                            if m not in self.active_effects:
+                                continue
+                            dev = found_devs.get(m)
+                            if dev is None:
+                                self.active_effects[m]["connected"] = False
+                                self.active_effects[m]["current_color"] = "Not in BLE range"
+                                self.active_effects[m]["last_error"] = f"Not advertising in BLE range ({m})"
+                                log.info("Effects manager: %s not advertising in range on %s", m, hci)
+                                continue
+                            cl: BleakClient | None = None
+                            try:
+                                cl = _make_bleak_client(dev, hci, timeout=12.0)
+                                await cl.connect()
+                                await asyncio.sleep(0.35)
+                                await cl.write_gatt_char(SILABS_LIGHT_STATE_UUID, _fancylink_power(True), response=True)
+                                await asyncio.sleep(0.25)
+                                await cl.write_gatt_char(SILABS_LIGHT_STATE_UUID, _fancylink_brightness(100, trans=4), response=True)
+                                await asyncio.sleep(0.25)
+                                clients[m] = cl
+                                self.active_effects[m]["connected"] = True
+                                self.active_effects[m]["last_error"] = ""
+                                log.info("Xmas cycle connected to %s on %s", m, hci)
+                            except Exception as e:
+                                err_s = repr(e) if not str(e) else str(e)
+                                log.warning("Xmas connect failed on %s: %s", m, err_s)
+                                self.active_effects[m]["connected"] = False
+                                self.active_effects[m]["last_error"] = err_s
+                                if cl is not None:
+                                    try:
+                                        if cl.is_connected:
+                                            await cl.disconnect()
+                                    except Exception:
+                                        pass
+                                await asyncio.sleep(0.5)
 
-            except asyncio.CancelledError:
-                log.info("Xmas cycle cancelled for %s", mac)
-                raise
-            except Exception as e:
-                err_s = repr(e) if not str(e) else str(e)
-                log.warning("Xmas cycle error on %s (%s); retrying", mac, err_s)
-                if mac in self.active_effects:
-                    self.active_effects[mac]["connected"] = False
-                    self.active_effects[mac]["last_error"] = err_s
-                if "adapter '" in err_s.lower() or "notready" in err_s.lower():
-                    self.refresh_ble_adapter()
-                await asyncio.sleep(10.0 if "not advertising" in err_s.lower() else 4.0)
-            finally:
-                if client is not None:
+                if not clients:
+                    await asyncio.sleep(2.0)
+                    continue
+
+                # Step all connected lights in synchronized lockstep
+                interval = 2.5
+                for m in list(clients.keys()):
+                    cfg = self.active_effects.get(m)
+                    cl = clients.get(m)
+                    if not cfg or not cl or not cl.is_connected:
+                        await _close_client(m)
+                        continue
+                    interval = max(0.8, float(cfg.get("interval", 2.5)))
+                    trans = int(cfg.get("transition", 10))
+                    phase = int(cfg.get("phase", 0))
+                    cname, cx, cy = XMAS_PALETTE_XY[(global_step + phase) % len(XMAS_PALETTE_XY)]
+                    pkt = _fancylink_color_xy(cx, cy, trans=trans)
                     try:
-                        if client.is_connected:
-                            await client.disconnect()
-                    except Exception:
-                        pass
-                if mac in self.active_effects:
-                    self.active_effects[mac]["connected"] = False
-                self._resume_scan()
+                        await cl.write_gatt_char(SILABS_LIGHT_STATE_UUID, pkt, response=True)
+                        cfg["connected"] = True
+                        cfg["current_color"] = cname
+                        cfg["steps"] = cfg.get("steps", 0) + 1
+                        cfg["last_step_ts"] = time.time()
+                        cfg["last_error"] = ""
+                    except Exception as e:
+                        err_s = repr(e) if not str(e) else str(e)
+                        log.warning("Xmas step error on %s: %s", m, err_s)
+                        cfg["last_error"] = err_s
+                        await _close_client(m)
+                global_step += 1
+
+                # Sleep in short slices so stop/start reacts immediately
+                slept = 0.0
+                while slept < interval:
+                    if not self.active_effects or (self._effects_dirty and self._effects_dirty.is_set()):
+                        break
+                    await asyncio.sleep(0.25)
+                    slept += 0.25
+        finally:
+            for m in list(clients.keys()):
+                await _close_client(m)
+
+    def _ensure_effects_mgr(self) -> None:
+        assert self.loop is not None
+        if self._effects_dirty is None:
+            self._effects_dirty = asyncio.Event()
+        if self._effects_mgr_task is None or self._effects_mgr_task.done():
+            self._effects_mgr_task = self.loop.create_task(self._effects_manager_loop())
 
     def _start_xmas_on_loop(self, mac: str, interval: float = 2.5, transition: int = 10, phase: int = 0, persist: bool = True) -> dict[str, Any]:
         assert self.loop is not None
         mac = mac.upper()
-        old = self._effect_tasks.pop(mac, None)
-        if old and not old.done():
-            old.cancel()
         self.active_effects[mac] = {
             "effect": "xmas",
             "mac": mac,
@@ -476,8 +553,9 @@ class BLECoordinator:
             "started_ts": time.time(),
             "last_error": "",
         }
-        task = self.loop.create_task(self._xmas_cycle_loop(mac, interval=interval, transition=transition, phase=phase))
-        self._effect_tasks[mac] = task
+        self._ensure_effects_mgr()
+        assert self._effects_dirty is not None
+        self._effects_dirty.set()
         if persist:
             self._save_effects_state()
         return {"ok": True, "action": "silabs_light_xmas_start", "effect": self.active_effects[mac]}
@@ -494,15 +572,11 @@ class BLECoordinator:
         if not self.loop:
             return {"ok": False, "error": "BLE coordinator not initialized"}
         async def _stop():
-            task = self._effect_tasks.pop(mac, None)
             self.active_effects.pop(mac, None)
             self._save_effects_state()
-            if task and not task.done():
-                task.cancel()
-                try:
-                    await asyncio.wait_for(asyncio.shield(task), timeout=3.0)
-                except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
-                    pass
+            if self._effects_dirty is not None:
+                self._effects_dirty.set()
+            await asyncio.sleep(0.4)
             self._resume_scan()
             return {"ok": True, "action": "silabs_light_xmas_stop", "mac": mac}
         return asyncio.run_coroutine_threadsafe(_stop(), self.loop).result(timeout=10.0)
