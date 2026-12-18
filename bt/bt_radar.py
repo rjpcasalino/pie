@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Dual-radio Bluetooth (BLE 5.0 + Classic BR/EDR) scanner daemon, SQLite store, and Web/API server."""
+"""Dual-radio Bluetooth (BLE 5.1 + Classic BR/EDR) scanner daemon, SQLite store, GATT controller, and Web/API server."""
 
 from __future__ import annotations
 
@@ -47,6 +47,12 @@ HTTPS_PORT = int(os.environ.get("BT_RADAR_HTTPS_PORT", "443"))
 REDIRECT_PORT = int(os.environ.get("BT_RADAR_REDIRECT_PORT", "80"))
 TLS_CERT = os.environ.get("BT_RADAR_TLS_CERT", "/etc/ssl/ca/wildcard.fullchain.crt")
 TLS_KEY = os.environ.get("BT_RADAR_TLS_KEY", "/etc/ssl/ca/wildcard.key")
+
+SWITCHBOT_WRITE_UUID = "cba20002-224d-11e6-9fb8-0002a5d5c51b"
+GOVEE_WRITE_UUID = "00010203-0405-0607-0809-0a0b0c0d2b11"
+SILABS_LIGHT_SVC_UUID = "bae55b96-7d19-458d-970c-50613d801bc9"
+SILABS_LIGHT_STATE_UUID = "76e137ac-b15f-49d7-9c4c-e278e6492ad9"
+IMMEDIATE_ALERT_UUID = "00002a06-0000-1000-8000-00805f9b34fb"
 
 SCHEMA_SQL = """
 PRAGMA journal_mode=WAL;
@@ -110,7 +116,10 @@ def discover_adapters() -> list[dict[str, Any]]:
             m2 = re.search(r"addr\s+([0-9A-Fa-f:]{17})\s+version\s+(\d+)", ln)
             if m2:
                 btmgmt_info[cur]["addr"] = m2.group(1).upper()
-                ver_map = {"6": "BT 4.0", "7": "BT 4.1", "8": "BT 4.2", "9": "BT 5.0", "10": "BT 5.1", "11": "BT 5.2", "12": "BT 5.3", "13": "BT 5.4"}
+                ver_map = {
+                    "6": "BT 4.0", "7": "BT 4.1", "8": "BT 4.2", "9": "BT 5.0",
+                    "10": "BT 5.1", "11": "BT 5.2", "12": "BT 5.3", "13": "BT 5.4",
+                }
                 btmgmt_info[cur]["ver"] = ver_map.get(m2.group(2), f"HCI v{m2.group(2)}")
             if "current settings:" in ln and "powered" in ln:
                 btmgmt_info[cur]["up"] = True
@@ -171,7 +180,6 @@ def assign_and_power_adapters() -> tuple[list[dict[str, Any]], dict[str, Any] | 
     time.sleep(0.5)
     adapters = discover_adapters()
 
-    # Self-heal Broadcom BCM20702A1 / dwc2 cold-boot HCI_Reset timeout (-110) via USB re-authorize
     for a in adapters:
         if a["bus"] == "usb" and not a["up"] and a.get("usb_dev"):
             auth_path = Path(a["usb_dev"]) / "authorized"
@@ -211,6 +219,137 @@ def assign_and_power_adapters() -> tuple[list[dict[str, Any]], dict[str, Any] | 
     return adapters, ble_adapter, classic_adapter
 
 
+def _format_gatt_value(raw: bytes) -> dict[str, Any]:
+    out: dict[str, Any] = {"hex": raw.hex(), "len": len(raw)}
+    if len(raw) == 1:
+        out["uint8"] = raw[0]
+    elif len(raw) == 2:
+        out["uint16_le"] = int.from_bytes(raw, "little")
+    try:
+        txt = raw.decode("utf-8").strip("\x00")
+        if txt and all(32 <= ord(c) < 127 or c in "\t\n\r" for c in txt):
+            out["text"] = txt
+    except UnicodeDecodeError:
+        pass
+    return out
+
+
+class BLECoordinator:
+    """Shares a single asyncio loop between continuous BLE scanning and on-demand GATT operations."""
+
+    def __init__(self, store: "RadarStore"):
+        self.store = store
+        self.loop: asyncio.AbstractEventLoop | None = None
+        self._op_lock: asyncio.Lock | None = None
+        self._pause_req: asyncio.Event | None = None
+        self._scan_paused: asyncio.Event | None = None
+        self._resume_ok: asyncio.Event | None = None
+
+    async def run_scanner_forever(self) -> None:
+        self.loop = asyncio.get_running_loop()
+        self._op_lock = asyncio.Lock()
+        self._pause_req = asyncio.Event()
+        self._scan_paused = asyncio.Event()
+        self._resume_ok = asyncio.Event()
+        self._resume_ok.set()
+
+        if not self.store.ble_hci:
+            log.error("No BLE adapter available!")
+            while True:
+                await asyncio.sleep(60)
+
+        def callback(device, adv) -> None:
+            self.store.ble_packets += 1
+            props = (device.details or {}).get("props", {}) if isinstance(device.details, dict) else {}
+            addr_type_raw = props.get("AddressType")
+            local_name = adv.local_name or (
+                device.name if device.name and device.name.replace("-", ":").upper() != device.address.upper() else None
+            )
+            decoded = decode_ble_advertisement(
+                mac=device.address,
+                local_name=local_name,
+                manufacturer_data=adv.manufacturer_data or {},
+                service_data=adv.service_data or {},
+                service_uuids=adv.service_uuids or [],
+                tx_power=adv.tx_power,
+                addr_type_raw=addr_type_raw,
+            )
+            self.store.record_sighting(
+                mac=device.address,
+                transport="BLE",
+                rssi=adv.rssi,
+                name=local_name,
+                addr_type=decoded["addr_type"],
+                vendor=decoded["vendor"],
+                category=decoded["category"],
+                device_type=decoded["device_type"],
+                details=decoded["details"],
+                tx_power=adv.tx_power,
+            )
+
+        log.info("Starting continuous BLE scanner on %s", self.store.ble_hci)
+        while True:
+            await self._resume_ok.wait()
+            self._scan_paused.clear()
+            scanner = None
+            try:
+                try:
+                    scanner = BleakScanner(
+                        detection_callback=callback,
+                        scanning_mode="active",
+                        bluez={"adapter": self.store.ble_hci},
+                    )
+                except TypeError:
+                    scanner = BleakScanner(
+                        detection_callback=callback,
+                        adapter=self.store.ble_hci,
+                        scanning_mode="active",
+                    )
+                await scanner.start()
+                elapsed = 0.0
+                while elapsed < 180.0:
+                    if self._pause_req.is_set():
+                        break
+                    await asyncio.sleep(0.25)
+                    elapsed += 0.25
+            except Exception as e:
+                log.warning("BLE scanner on %s restarted after error: %s", self.store.ble_hci, e)
+                await asyncio.sleep(3)
+            finally:
+                if scanner is not None:
+                    try:
+                        await scanner.stop()
+                    except Exception:
+                        pass
+                if self._pause_req.is_set():
+                    self._scan_paused.set()
+                    await self._resume_ok.wait()
+
+    def run_exclusive(self, coro, timeout: float = 45.0) -> Any:
+        """Pause BLE scanning cleanly, run an async GATT operation on the shared loop, and resume scanning."""
+        if not self.loop:
+            raise RuntimeError("BLE coordinator not initialized")
+
+        async def _wrapped():
+            assert self._op_lock is not None
+            async with self._op_lock:
+                self._resume_ok.clear()
+                self._pause_req.set()
+                try:
+                    await asyncio.wait_for(self._scan_paused.wait(), timeout=5.0)
+                except asyncio.TimeoutError:
+                    pass
+                await asyncio.sleep(0.35)
+                try:
+                    return await coro
+                finally:
+                    self._pause_req.clear()
+                    self._resume_ok.set()
+
+        fut = asyncio.run_coroutine_threadsafe(_wrapped(), self.loop)
+        return fut.result(timeout=timeout)
+
+
 class RadarStore:
     """Thread-safe in-memory device cache with batched SQLite persistence."""
 
@@ -232,6 +371,7 @@ class RadarStore:
         self.classic_hci: str | None = None
         self.classic_idx: int | None = None
         self._load_all()
+        self._redecode_persisted()
 
     def _load_all(self) -> None:
         with self.lock:
@@ -246,6 +386,63 @@ class RadarStore:
                 d["hidden"] = bool(d["hidden"])
                 self.devices[d["mac"]] = d
         log.info("Loaded %d persisted devices from %s", len(self.devices), self.db_path)
+
+    def _redecode_persisted(self) -> None:
+        """Re-apply latest SIG/UUID decoders to persisted devices on startup."""
+        updated = 0
+        with self.lock:
+            for mac, d in self.devices.items():
+                if d.get("transport") == "Classic":
+                    continue
+                det = d.get("details") or {}
+                mfg_data: dict[int, bytes] = {}
+                for k, v in (det.get("mfg_hex") or {}).items():
+                    try:
+                        mfg_data[int(k, 16)] = bytes.fromhex(v)
+                    except Exception:
+                        pass
+                svc_data: dict[str, bytes] = {}
+                for k, v in (det.get("svc_hex") or {}).items():
+                    try:
+                        svc_data[k] = bytes.fromhex(v)
+                    except Exception:
+                        pass
+                svcs = list(det.get("services") or [])
+                addr_hint = "public" if d.get("addr_type") == "Public" else "random"
+                dec = decode_ble_advertisement(
+                    mac=mac,
+                    local_name=d.get("name") or None,
+                    manufacturer_data=mfg_data,
+                    service_data=svc_data,
+                    service_uuids=svcs,
+                    tx_power=d.get("tx_power"),
+                    addr_type_raw=addr_hint,
+                )
+                changed = False
+                if dec["vendor"] and (not d["vendor"] or d["vendor"] in ("Silicon Laboratories", "Private")):
+                    d["vendor"] = dec["vendor"]
+                    changed = True
+                if dec["category"] != "Unknown" and d["category"] in ("Unknown", ""):
+                    d["category"] = dec["category"]
+                    changed = True
+                if dec["device_type"] and (not d["device_type"] or d["device_type"] == "SwitchBot Device"):
+                    d["device_type"] = dec["device_type"]
+                    changed = True
+                for k in ("controllable_profile", "connectable"):
+                    if dec["details"].get(k) and det.get(k) != dec["details"].get(k):
+                        det[k] = dec["details"][k]
+                        changed = True
+                # Preserve gatt_writable if already probed with writable chars
+                if not det.get("controllable_profile") and det.get("writable_count", 0) > 0:
+                    det["controllable_profile"] = "gatt_writable"
+                    changed = True
+                if changed:
+                    d["details"] = det
+                    self.dirty.add(mac)
+                    updated += 1
+        if updated:
+            self.flush()
+            log.info("Re-decoded %d persisted devices with updated signatures", updated)
 
     def record_sighting(
         self,
@@ -295,10 +492,9 @@ class RadarStore:
                     existing["addr_type"] = addr_type
                 if name and (not existing["name"] or len(name) > len(existing["name"])):
                     existing["name"] = name
-                if vendor and not existing["vendor"]:
+                if vendor and (not existing["vendor"] or existing["vendor"] in ("Silicon Laboratories", "Private")):
                     existing["vendor"] = vendor
                 if category and category != "Unknown":
-                    # Prioritize Tracker / Sensor / Audio over generic Apple/Unknown
                     if existing["category"] in ("Unknown", "Apple", "Smart Home") or category == "Tracker":
                         existing["category"] = category
                 if device_type and (not existing["device_type"] or len(device_type) > len(existing["device_type"])):
@@ -308,6 +504,9 @@ class RadarStore:
                     if k in ("protocols", "services") and isinstance(v, list):
                         prev = merged.get(k) or []
                         merged[k] = sorted(set(prev) | set(v))
+                    elif k == "controllable_profile":
+                        if v and (not merged.get(k) or merged.get(k) == "gatt_writable"):
+                            merged[k] = v
                     else:
                         merged[k] = v
                 existing["details"] = merged
@@ -351,11 +550,22 @@ class RadarStore:
                 return
             det = dict(d.get("details") or {})
             det["probe"] = probe_data
+            if probe_data.get("ok"):
+                det["probed"] = True
+                det["connectable"] = True
+                wcount = int(probe_data.get("writable_count") or 0)
+                det["writable_count"] = wcount
+                if probe_data.get("detected_profile"):
+                    det["controllable_profile"] = probe_data["detected_profile"]
+                elif wcount > 0 and not det.get("controllable_profile"):
+                    det["controllable_profile"] = "gatt_writable"
             d["details"] = det
             if probe_data.get("device_name") and not d["name"]:
                 d["name"] = probe_data["device_name"]
-            if probe_data.get("manufacturer") and not d["vendor"]:
+            if probe_data.get("manufacturer") and (not d["vendor"] or d["vendor"] in ("Silicon Laboratories", "Private")):
                 d["vendor"] = probe_data["manufacturer"]
+            if probe_data.get("model") and not d["device_type"]:
+                d["device_type"] = probe_data["model"]
             self.dirty.add(mac)
             self.flush()
 
@@ -437,9 +647,14 @@ class RadarStore:
     @staticmethod
     def _serialize_device(d: dict[str, Any]) -> dict[str, Any]:
         out = dict(d)
+        det = out.get("details") or {}
         cnt = int(out.get("rssi_cnt") or 0)
         out["rssi_avg"] = round(float(out.get("rssi_sum", 0.0)) / cnt, 1) if cnt > 0 else None
         out["proximity"] = rssi_proximity(out.get("rssi_last"))
+        out["controllable_profile"] = det.get("controllable_profile") or ""
+        out["connectable"] = bool(det.get("connectable"))
+        out["probed"] = bool(det.get("probed"))
+        out["writable_count"] = int(det.get("writable_count") or 0)
         return out
 
     def list_devices(
@@ -448,6 +663,7 @@ class RadarStore:
         category: str | None = None,
         transport: str | None = None,
         hide_rpa: bool = False,
+        controllable_only: bool = False,
         limit: int = 500,
     ) -> list[dict[str, Any]]:
         now = time.time()
@@ -461,6 +677,8 @@ class RadarStore:
                 if category and d["category"] != category:
                     continue
                 if transport and d["transport"] not in (transport, "Dual"):
+                    continue
+                if controllable_only and not (d.get("details") or {}).get("controllable_profile"):
                     continue
                 if hide_rpa and d["addr_type"] == "Rotating RPA" and not d["name"] and not d["label"] and d["category"] != "Tracker":
                     continue
@@ -492,6 +710,7 @@ class RadarStore:
                 "active_2m": sum(1 for d in devs if (now - d["last_seen"]) <= 120),
                 "total_24h": sum(1 for d in devs if (now - d["last_seen"]) <= 86400),
                 "total_all": len(devs),
+                "controllable_total": sum(1 for d in devs if (d.get("details") or {}).get("controllable_profile")),
                 "trackers_24h": sum(1 for d in devs if d["category"] == "Tracker" and (now - d["last_seen"]) <= 86400),
                 "classic_total": sum(1 for d in devs if d["transport"] in ("Classic", "Dual")),
                 "sensors_total": sum(1 for d in devs if d["category"] == "Sensor"),
@@ -501,50 +720,6 @@ class RadarStore:
                 "adapters": self.adapters,
                 "ts": now,
             }
-
-
-async def ble_scanner_loop(store: RadarStore) -> None:
-    """Continuous active/passive BLE scanner using bleak on the BT 5.0 adapter."""
-    if not store.ble_hci:
-        log.error("No BLE adapter available!")
-        return
-
-    def callback(device, adv) -> None:
-        store.ble_packets += 1
-        props = (device.details or {}).get("props", {}) if isinstance(device.details, dict) else {}
-        addr_type_raw = props.get("AddressType")
-        local_name = adv.local_name or (device.name if device.name and device.name.replace("-", ":").upper() != device.address.upper() else None)
-        decoded = decode_ble_advertisement(
-            mac=device.address,
-            local_name=local_name,
-            manufacturer_data=adv.manufacturer_data or {},
-            service_data=adv.service_data or {},
-            service_uuids=adv.service_uuids or [],
-            tx_power=adv.tx_power,
-            addr_type_raw=addr_type_raw,
-        )
-        store.record_sighting(
-            mac=device.address,
-            transport="BLE",
-            rssi=adv.rssi,
-            name=local_name,
-            addr_type=decoded["addr_type"],
-            vendor=decoded["vendor"],
-            category=decoded["category"],
-            device_type=decoded["device_type"],
-            details=decoded["details"],
-            tx_power=adv.tx_power,
-        )
-
-    log.info("Starting continuous BLE scanner on %s", store.ble_hci)
-    while True:
-        try:
-            async with BleakScanner(detection_callback=callback, adapter=store.ble_hci, scanning_mode="active"):
-                # Periodically restart every 180s to keep BlueZ RSSI/adv stream fresh
-                await asyncio.sleep(180)
-        except Exception as e:
-            log.warning("BLE scanner on %s restarted after error: %s", store.ble_hci, e)
-            await asyncio.sleep(5)
 
 
 def classic_scanner_thread(store: RadarStore) -> None:
@@ -560,7 +735,6 @@ def classic_scanner_thread(store: RadarStore) -> None:
 
     while True:
         try:
-            # Pause briefly if sharing single adapter with BLE
             if store.classic_hci == store.ble_hci:
                 time.sleep(30)
             proc = subprocess.run(
@@ -593,7 +767,6 @@ def classic_scanner_thread(store: RadarStore) -> None:
                 mac = item["mac"]
                 name = item["name"]
                 if not name:
-                    # Try remote name request if we haven't named this Classic MAC yet
                     existing = store.devices.get(mac)
                     if not existing or not existing.get("name"):
                         try:
@@ -608,7 +781,7 @@ def classic_scanner_thread(store: RadarStore) -> None:
                         except Exception:
                             pass
                 vendor = lookup_oui(mac) or ""
-                details: dict[str, Any] = {}
+                details: dict[str, Any] = {"connectable": True}
                 category = "Unknown"
                 device_type = "Classic Bluetooth Device"
                 if item["cod"] is not None:
@@ -632,8 +805,61 @@ def classic_scanner_thread(store: RadarStore) -> None:
         time.sleep(15)
 
 
-def probe_device(store: RadarStore, mac: str) -> dict[str, Any]:
-    """Run active GATT (BLE) and/or SDP (Classic) inspection on a device."""
+async def _gatt_probe_async(mac: str, adapter: str, timeout: float = 10.0) -> dict[str, Any]:
+    gatt_res: dict[str, Any] = {"services": []}
+    writable_count = 0
+    detected_profile = ""
+    async with BleakClient(mac, adapter=adapter, timeout=timeout) as client:
+        for svc in client.services:
+            su = svc.uuid.lower()
+            if su == SILABS_LIGHT_SVC_UUID:
+                detected_profile = detected_profile or "silabs_light"
+            elif su.startswith("00001802-"):
+                detected_profile = detected_profile or "immediate_alert"
+            chars = []
+            for ch in svc.characteristics:
+                cu = ch.uuid.lower()
+                props = list(ch.properties)
+                if cu == SWITCHBOT_WRITE_UUID:
+                    detected_profile = "switchbot"
+                elif cu == GOVEE_WRITE_UUID:
+                    detected_profile = "govee"
+                is_writable = ("write" in props or "write-without-response" in props)
+                if is_writable and not cu.startswith(("00002a00-", "00002a01-", "00002a04-", "00002a05-")):
+                    writable_count += 1
+                ch_entry: dict[str, Any] = {"uuid": ch.uuid, "desc": ch.description, "props": props}
+                if "read" in props:
+                    try:
+                        raw = await asyncio.wait_for(client.read_gatt_char(ch.uuid), timeout=3.0)
+                        if raw is not None and len(raw) <= 64:
+                            ch_entry["value"] = _format_gatt_value(bytes(raw))
+                        if cu.startswith("00002a19-") and raw:
+                            gatt_res["battery_pct"] = raw[0]
+                        elif raw:
+                            txt = bytes(raw).decode("utf-8", errors="ignore").strip("\x00 ")
+                            key_map = {
+                                "00002a00-": "device_name",
+                                "00002a29-": "manufacturer",
+                                "00002a24-": "model",
+                                "00002a26-": "firmware",
+                                "00002a27-": "hardware",
+                                "00002a25-": "serial",
+                            }
+                            for pfx, k in key_map.items():
+                                if cu.startswith(pfx) and txt:
+                                    gatt_res[k] = txt
+                    except Exception:
+                        pass
+                chars.append(ch_entry)
+            gatt_res["services"].append({"uuid": svc.uuid, "desc": svc.description, "chars": chars})
+    gatt_res["writable_count"] = writable_count
+    if detected_profile:
+        gatt_res["detected_profile"] = detected_profile
+    return gatt_res
+
+
+def probe_device(store: RadarStore, coord: BLECoordinator, mac: str) -> dict[str, Any]:
+    """Run active GATT (BLE, pausing scan cleanly) and/or SDP (Classic) inspection on a device."""
     mac = mac.upper()
     dev = store.devices.get(mac)
     transport = dev["transport"] if dev else "BLE"
@@ -668,52 +894,196 @@ def probe_device(store: RadarStore, mac: str) -> dict[str, Any]:
             result["sdp_error"] = str(e)
 
     if transport in ("BLE", "Dual") and store.ble_hci:
-        async def _gatt() -> dict[str, Any]:
-            gatt_res: dict[str, Any] = {"services": []}
-            async with BleakClient(mac, adapter=store.ble_hci, timeout=12.0) as client:
-                for svc in client.services:
-                    chars = []
-                    for ch in svc.characteristics:
-                        chars.append({"uuid": ch.uuid, "desc": ch.description, "props": ch.properties})
-                        if "read" in ch.properties and ch.uuid.lower().startswith(
-                            ("00002a00-", "00002a29-", "00002a24-", "00002a26-", "00002a27-", "00002a19-")
-                        ):
-                            try:
-                                raw = await client.read_gatt_char(ch.uuid)
-                                if ch.uuid.lower().startswith("00002a19-") and raw:
-                                    gatt_res["battery_pct"] = raw[0]
-                                else:
-                                    txt = raw.decode("utf-8", errors="ignore").strip("\x00 ")
-                                    key_map = {
-                                        "00002a00-": "device_name",
-                                        "00002a29-": "manufacturer",
-                                        "00002a24-": "model",
-                                        "00002a26-": "firmware",
-                                        "00002a27-": "hardware",
-                                    }
-                                    for pfx, k in key_map.items():
-                                        if ch.uuid.lower().startswith(pfx) and txt:
-                                            gatt_res[k] = txt
-                            except Exception:
-                                pass
-                    gatt_res["services"].append({"uuid": svc.uuid, "desc": svc.description, "chars": chars})
-            return gatt_res
-
         try:
-            g = asyncio.run(_gatt())
+            g = coord.run_exclusive(_gatt_probe_async(mac, store.ble_hci, timeout=10.0), timeout=30.0)
             result["gatt"] = g
-            for k in ("device_name", "manufacturer", "model", "firmware", "battery_pct"):
+            result["writable_count"] = g.get("writable_count", 0)
+            if g.get("detected_profile"):
+                result["detected_profile"] = g["detected_profile"]
+            for k in ("device_name", "manufacturer", "model", "firmware", "hardware", "serial", "battery_pct"):
                 if k in g:
                     result[k] = g[k]
             result["ok"] = True
         except Exception as e:
-            result["gatt_error"] = str(e)
+            result["gatt_error"] = repr(e) if not str(e) else str(e)
 
     store.save_probe(mac, result)
     return result
 
 
-def make_handler(store: RadarStore):
+def probe_batch_connectable(store: RadarStore, coord: BLECoordinator, limit: int = 6) -> dict[str, Any]:
+    """Auto-identify strongest nearby unprobed connectable BLE devices in a single scan pause."""
+    now = time.time()
+    candidates = []
+    with store.lock:
+        for d in store.devices.values():
+            det = d.get("details") or {}
+            if d["hidden"] or det.get("probed"):
+                continue
+            if (now - d["last_seen"]) > 300:
+                continue
+            if d["addr_type"] == "Rotating RPA" and not d["name"]:
+                continue
+            if not det.get("connectable") and not d["name"]:
+                continue
+            if (d.get("rssi_last") or -120) < -88:
+                continue
+            candidates.append(d)
+    candidates.sort(key=lambda x: -(x.get("rssi_last") or -120))
+    targets = [c["mac"] for c in candidates[:limit]]
+    if not targets or not store.ble_hci:
+        return {"ok": True, "probed": [], "message": "No new nearby connectable candidates to probe."}
+
+    async def _batch():
+        out = []
+        for mac in targets:
+            res: dict[str, Any] = {"mac": mac, "ok": False, "ts": time.time(), "transport": "BLE"}
+            try:
+                g = await _gatt_probe_async(mac, store.ble_hci, timeout=8.0)
+                res["gatt"] = g
+                res["writable_count"] = g.get("writable_count", 0)
+                if g.get("detected_profile"):
+                    res["detected_profile"] = g["detected_profile"]
+                for k in ("device_name", "manufacturer", "model", "firmware", "hardware", "serial", "battery_pct"):
+                    if k in g:
+                        res[k] = g[k]
+                res["ok"] = True
+            except Exception as e:
+                res["gatt_error"] = repr(e) if not str(e) else str(e)
+            store.save_probe(mac, res)
+            out.append({
+                "mac": mac,
+                "ok": res["ok"],
+                "device_name": res.get("device_name"),
+                "manufacturer": res.get("manufacturer"),
+                "model": res.get("model"),
+                "writable_count": res.get("writable_count", 0),
+                "error": res.get("gatt_error"),
+            })
+        return out
+
+    results = coord.run_exclusive(_batch(), timeout=max(30.0, limit * 14.0))
+    return {"ok": True, "count": len(results), "probed": results}
+
+
+def _govee_packet(cmd: int, payload: bytes) -> bytes:
+    buf = bytearray(20)
+    buf[0] = 0x33
+    buf[1] = cmd & 0xFF
+    buf[2 : 2 + len(payload)] = payload[:17]
+    xor = 0
+    for b in buf[:19]:
+        xor ^= b
+    buf[19] = xor
+    return bytes(buf)
+
+
+def execute_device_command(store: RadarStore, coord: BLECoordinator, mac: str, action: str, params: dict[str, Any]) -> dict[str, Any]:
+    """Send high-level BLE GATT commands to open-protocol controllable devices."""
+    mac = mac.upper()
+    if not store.ble_hci:
+        return {"ok": False, "error": "No BLE adapter available"}
+
+    async def _run() -> dict[str, Any]:
+        async with BleakClient(mac, adapter=store.ble_hci, timeout=10.0) as client:
+            if action in ("switchbot_press", "switchbot_on", "switchbot_off"):
+                cmd_map = {
+                    "switchbot_press": bytes([0x57, 0x01, 0x00]),
+                    "switchbot_on": bytes([0x57, 0x01, 0x01]),
+                    "switchbot_off": bytes([0x57, 0x01, 0x02]),
+                }
+                data = cmd_map[action]
+                await client.write_gatt_char(SWITCHBOT_WRITE_UUID, data, response=False)
+                return {"ok": True, "action": action, "uuid": SWITCHBOT_WRITE_UUID, "sent_hex": data.hex()}
+
+            if action in ("govee_on", "govee_off", "govee_brightness", "govee_color"):
+                if action == "govee_on":
+                    pkt = _govee_packet(0x01, bytes([0x01]))
+                elif action == "govee_off":
+                    pkt = _govee_packet(0x01, bytes([0x00]))
+                elif action == "govee_brightness":
+                    pct = max(0, min(100, int(params.get("brightness", 100))))
+                    val = round(pct * 255 / 100)
+                    pkt = _govee_packet(0x04, bytes([val]))
+                else:
+                    hex_col = str(params.get("color", "#ffffff")).lstrip("#")
+                    r, g, b = int(hex_col[0:2], 16), int(hex_col[2:4], 16), int(hex_col[4:6], 16)
+                    pkt = _govee_packet(0x05, bytes([0x02, r, g, b]))
+                await client.write_gatt_char(GOVEE_WRITE_UUID, pkt, response=False)
+                return {"ok": True, "action": action, "uuid": GOVEE_WRITE_UUID, "sent_hex": pkt.hex()}
+
+            if action in ("silabs_light_on", "silabs_light_off", "silabs_light_read"):
+                target_uuid = SILABS_LIGHT_STATE_UUID
+                # Auto-verify char UUID under Silabs DMP light service
+                for svc in client.services:
+                    if svc.uuid.lower() == SILABS_LIGHT_SVC_UUID:
+                        for ch in svc.characteristics:
+                            if ch.uuid.lower() == SILABS_LIGHT_STATE_UUID:
+                                target_uuid = ch.uuid
+                                break
+                            if "write" in ch.properties or "write-without-response" in ch.properties:
+                                target_uuid = ch.uuid
+                if action == "silabs_light_read":
+                    raw = bytes(await client.read_gatt_char(target_uuid))
+                    return {"ok": True, "action": action, "uuid": target_uuid, "value": _format_gatt_value(raw)}
+                val = bytes([0x01]) if action == "silabs_light_on" else bytes([0x00])
+                await client.write_gatt_char(target_uuid, val, response=True)
+                return {"ok": True, "action": action, "uuid": target_uuid, "sent_hex": val.hex()}
+
+            if action in ("alert_high", "alert_mild", "alert_off"):
+                lvl = {"alert_off": 0, "alert_mild": 1, "alert_high": 2}[action]
+                data = bytes([lvl])
+                await client.write_gatt_char(IMMEDIATE_ALERT_UUID, data, response=False)
+                return {"ok": True, "action": action, "uuid": IMMEDIATE_ALERT_UUID, "sent_hex": data.hex()}
+
+            return {"ok": False, "error": f"Unknown action: {action}"}
+
+    try:
+        return coord.run_exclusive(_run(), timeout=25.0)
+    except Exception as e:
+        return {"ok": False, "action": action, "error": repr(e) if not str(e) else str(e)}
+
+
+def gatt_read_char(store: RadarStore, coord: BLECoordinator, mac: str, uuid: str) -> dict[str, Any]:
+    mac = mac.upper()
+    if not store.ble_hci:
+        return {"ok": False, "error": "No BLE adapter available"}
+
+    async def _run() -> dict[str, Any]:
+        async with BleakClient(mac, adapter=store.ble_hci, timeout=10.0) as client:
+            raw = bytes(await client.read_gatt_char(uuid))
+            return {"ok": True, "mac": mac, "uuid": uuid, "value": _format_gatt_value(raw)}
+
+    try:
+        return coord.run_exclusive(_run(), timeout=25.0)
+    except Exception as e:
+        return {"ok": False, "mac": mac, "uuid": uuid, "error": repr(e) if not str(e) else str(e)}
+
+
+def gatt_write_char(store: RadarStore, coord: BLECoordinator, mac: str, uuid: str, hex_str: str, response: bool = False) -> dict[str, Any]:
+    mac = mac.upper()
+    if not store.ble_hci:
+        return {"ok": False, "error": "No BLE adapter available"}
+    try:
+        clean = re.sub(r"[^0-9a-fA-F]", "", hex_str)
+        data = bytes.fromhex(clean)
+        if not data:
+            return {"ok": False, "error": "Empty hex payload"}
+    except ValueError as e:
+        return {"ok": False, "error": f"Invalid hex: {e}"}
+
+    async def _run() -> dict[str, Any]:
+        async with BleakClient(mac, adapter=store.ble_hci, timeout=10.0) as client:
+            await client.write_gatt_char(uuid, data, response=response)
+            return {"ok": True, "mac": mac, "uuid": uuid, "sent_hex": data.hex(), "response": response}
+
+    try:
+        return coord.run_exclusive(_run(), timeout=25.0)
+    except Exception as e:
+        return {"ok": False, "mac": mac, "uuid": uuid, "error": repr(e) if not str(e) else str(e)}
+
+
+def make_handler(store: RadarStore, coord: BLECoordinator):
     index_bytes = (WEB_DIR / "index.html").read_bytes()
 
     class Handler(BaseHTTPRequestHandler):
@@ -742,10 +1112,11 @@ def make_handler(store: RadarStore):
             if path == "/api/devices":
                 active_only = qs.get("active", ["0"])[0] == "1"
                 hide_rpa = qs.get("hide_rpa", ["0"])[0] == "1"
+                controllable_only = qs.get("controllable", ["0"])[0] == "1"
                 category = qs.get("category", [None])[0]
                 transport = qs.get("transport", [None])[0]
                 limit = int(qs.get("limit", ["500"])[0])
-                self._send_json(store.list_devices(active_only, category, transport, hide_rpa, limit))
+                self._send_json(store.list_devices(active_only, category, transport, hide_rpa, controllable_only, limit))
                 return
             if path.startswith("/api/device/"):
                 mac = urllib.parse.unquote(path[len("/api/device/"):]).strip("/")
@@ -758,9 +1129,17 @@ def make_handler(store: RadarStore):
             if path == "/api/export.csv":
                 buf = io.StringIO()
                 w = csv.writer(buf)
-                w.writerow(["mac", "transport", "addr_type", "label", "name", "vendor", "category", "device_type", "rssi_last", "rssi_min", "rssi_max", "sightings", "first_seen", "last_seen"])
+                w.writerow([
+                    "mac", "transport", "addr_type", "label", "name", "vendor", "category",
+                    "device_type", "controllable_profile", "rssi_last", "rssi_min", "rssi_max",
+                    "sightings", "first_seen", "last_seen",
+                ])
                 for d in store.list_devices(limit=5000):
-                    w.writerow([d["mac"], d["transport"], d["addr_type"], d["label"], d["name"], d["vendor"], d["category"], d["device_type"], d["rssi_last"], d["rssi_min"], d["rssi_max"], d["sightings"], d["first_seen"], d["last_seen"]])
+                    w.writerow([
+                        d["mac"], d["transport"], d["addr_type"], d["label"], d["name"], d["vendor"],
+                        d["category"], d["device_type"], d["controllable_profile"], d["rssi_last"],
+                        d["rssi_min"], d["rssi_max"], d["sightings"], d["first_seen"], d["last_seen"],
+                    ])
                 self._send(200, buf.getvalue().encode(), "text/csv; charset=utf-8")
                 return
             self._send(404, b"Not Found", "text/plain")
@@ -775,6 +1154,11 @@ def make_handler(store: RadarStore):
             except Exception:
                 body = {}
 
+            if path == "/api/probe-batch":
+                limit = max(1, min(12, int(body.get("limit", 6))))
+                res = probe_batch_connectable(store, coord, limit=limit)
+                self._send_json(res)
+                return
             if path.startswith("/api/device/") and path.endswith("/meta"):
                 mac = urllib.parse.unquote(path[len("/api/device/") : -len("/meta")]).strip("/")
                 res = store.update_meta(
@@ -790,7 +1174,28 @@ def make_handler(store: RadarStore):
                 return
             if path.startswith("/api/probe/"):
                 mac = urllib.parse.unquote(path[len("/api/probe/"):]).strip("/")
-                res = probe_device(store, mac)
+                res = probe_device(store, coord, mac)
+                self._send_json(res)
+                return
+            if path.startswith("/api/command/"):
+                mac = urllib.parse.unquote(path[len("/api/command/"):]).strip("/")
+                action = str(body.get("action", ""))
+                res = execute_device_command(store, coord, mac, action, body)
+                self._send_json(res)
+                return
+            if path.startswith("/api/gatt/") and path.endswith("/read"):
+                mac = urllib.parse.unquote(path[len("/api/gatt/") : -len("/read")]).strip("/")
+                res = gatt_read_char(store, coord, mac, str(body.get("uuid", "")))
+                self._send_json(res)
+                return
+            if path.startswith("/api/gatt/") and path.endswith("/write"):
+                mac = urllib.parse.unquote(path[len("/api/gatt/") : -len("/write")]).strip("/")
+                res = gatt_write_char(
+                    store, coord, mac,
+                    str(body.get("uuid", "")),
+                    str(body.get("hex", "")),
+                    bool(body.get("response", False)),
+                )
                 self._send_json(res)
                 return
             self._send_json({"error": "not found"}, 404)
@@ -828,7 +1233,7 @@ def persistence_loop(store: RadarStore) -> None:
         try:
             store.flush()
             tick += 1
-            if tick % 1200 == 0:  # Every ~1 hour
+            if tick % 1200 == 0:
                 store.prune_old()
         except Exception as e:
             log.warning("SQLite flush error: %s", e)
@@ -846,10 +1251,12 @@ def main() -> None:
     store.classic_idx = classic_ad["index"] if classic_ad else None
     log.info("Adapters: %s", adapters)
 
+    coord = BLECoordinator(store)
+
     threading.Thread(target=persistence_loop, args=(store,), daemon=True).start()
     threading.Thread(target=classic_scanner_thread, args=(store,), daemon=True).start()
 
-    handler = make_handler(store)
+    handler = make_handler(store, coord)
     http_srv = DualStackHTTPServer(("::", HTTP_PORT), handler)
     threading.Thread(target=http_srv.serve_forever, daemon=True).start()
     log.info("Dual-stack HTTP API & UI listening on [::]:%d", HTTP_PORT)
@@ -869,7 +1276,7 @@ def main() -> None:
     else:
         log.info("TLS cert not present at %s; serving HTTP only on [::]:%d", TLS_CERT, HTTP_PORT)
 
-    asyncio.run(ble_scanner_loop(store))
+    asyncio.run(coord.run_scanner_forever())
 
 
 if __name__ == "__main__":

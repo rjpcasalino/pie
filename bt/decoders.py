@@ -7,7 +7,7 @@ import re
 import struct
 from typing import Any
 
-# Bluetooth SIG Company Identifiers (subset of common consumer, audio, IoT, auto, medical vendors)
+# Bluetooth SIG Company Identifiers (common consumer, audio, IoT, auto, medical, smart home vendors)
 COMPANY_IDS: dict[int, str] = {
     0x0001: "Nokia",
     0x0002: "Intel",
@@ -25,6 +25,7 @@ COMPANY_IDS: dict[int, str] = {
     0x0057: "Harman / JBL",
     0x0059: "Nordic Semiconductor",
     0x005D: "Realtek",
+    0x0065: "HP Inc.",
     0x0075: "Samsung",
     0x0078: "Nike",
     0x0087: "Garmin",
@@ -64,6 +65,7 @@ COMPANY_IDS: dict[int, str] = {
     0x03C2: "Snapchat",
     0x03DA: "Enphase",
     0x0401: "Roku",
+    0x0434: "Hatch Baby",
     0x0499: "Ruuvi",
     0x04B8: "Epson",
     0x0528: "Lunera",
@@ -80,7 +82,10 @@ COMPANY_IDS: dict[int, str] = {
     0x0757: "Ring",
     0x079A: "Oppo",
     0x07D0: "Govee",
+    0x0819: "Hunter Douglas",
     0x0822: "Shenzhen Goodix",
+    0x0870: "Wyze Labs",
+    0x0878: "Chamberlain (myQ)",
     0x08AA: "Peloton",
     0x08EC: "Anker / Soundcore",
     0x0969: "SwitchBot (Woan)",
@@ -95,7 +100,7 @@ COMPANY_IDS: dict[int, str] = {
     0xEC88: "Govee",
 }
 
-# Standard & well-known 16-bit BLE Service UUIDs
+# Standard & well-known 16-bit and custom BLE Service UUIDs
 SERVICE_UUID_16: dict[str, str] = {
     "1800": "Generic Access",
     "1801": "Generic Attribute",
@@ -132,6 +137,8 @@ SERVICE_UUID_16: dict[str, str] = {
     "fd87": "Google",
     "fdab": "Xiaomi",
     "fdb2": "Roku",
+    "fdc1": "Hunter Douglas PowerView",
+    "fdf7": "HP Inc.",
     "fe03": "Amazon",
     "fe07": "Sonos",
     "fe0f": "Signify (Philips Hue)",
@@ -148,6 +155,7 @@ SERVICE_UUID_16: dict[str, str] = {
     "fe9f": "Google",
     "fea0": "Google Chromecast",
     "feaa": "Google Eddystone / FMDN",
+    "feaf": "Nest Labs",
     "febe": "Bose",
     "fec7": "Apple Notification Center",
     "fec8": "Apple",
@@ -159,6 +167,9 @@ SERVICE_UUID_16: dict[str, str] = {
     "fef5": "Dialog Semiconductor",
     "ff00": "Custom Vendor Service",
     "fff0": "Custom Vendor Service",
+    "bae55b96-7d19-458d-970c-50613d801bc9": "Silabs DMP Light",
+    "1d14d6ee-fd63-4fa1-bfa4-8f47b42119f0": "Silabs OTA DFU",
+    "cba20d00-224d-11e6-9fb8-0002a5d5c51b": "SwitchBot Control",
 }
 
 APPLE_AIRPODS_MODELS: dict[int, str] = {
@@ -330,7 +341,6 @@ def classify_address_type(mac: str, bluez_addr_type: str | None, transport: str)
         if top2 == 0b00:
             return "Non-Resolvable"
         return "Random"
-    # Heuristic fallback when addr_type not provided
     if lookup_oui(mac):
         return "Public"
     if top2 == 0b01:
@@ -424,7 +434,6 @@ def _decode_apple_continuity(payload: bytes) -> dict[str, Any]:
             model_id = (data[1] << 8) | data[2]
             model = APPLE_AIRPODS_MODELS.get(model_id, f"Apple Audio (0x{model_id:04x})")
             res["device_type"] = model
-            # Battery bytes at offsets 6..7 in standard 27-byte AirPods frames
             if len(data) >= 8:
                 b6, b7 = data[6], data[7]
                 left = (b6 >> 4) & 0x0F
@@ -481,7 +490,7 @@ def _decode_apple_continuity(payload: bytes) -> dict[str, Any]:
 
 def _decode_switchbot(svc_data: bytes, mfg_data: bytes | None) -> dict[str, Any] | None:
     """Decode SwitchBot Meter/Bot/Hub BLE service data (0xFD3D) or mfg data (0x0969)."""
-    out: dict[str, Any] = {"vendor": "SwitchBot", "category": "Sensor"}
+    out: dict[str, Any] = {"vendor": "SwitchBot", "category": "Smart Home", "controllable_profile": "switchbot"}
     if svc_data and len(svc_data) >= 3:
         dtype = svc_data[0] & 0x7F
         bat = svc_data[2] & 0x7F
@@ -499,6 +508,8 @@ def _decode_switchbot(svc_data: bytes, mfg_data: bytes | None) -> dict[str, Any]
         if 0 <= bat <= 100:
             out["battery_pct"] = bat
         if dtype in (0x54, 0x69, 0x77) and len(svc_data) >= 6:
+            out["category"] = "Sensor"
+            out["controllable_profile"] = ""
             temp_frac = (svc_data[3] & 0x0F) * 0.1
             temp_int = svc_data[4] & 0x7F
             pos = bool(svc_data[4] & 0x80)
@@ -510,25 +521,27 @@ def _decode_switchbot(svc_data: bytes, mfg_data: bytes | None) -> dict[str, Any]
                 "humidity_pct": humidity,
                 "battery_pct": bat,
             }
-        elif dtype in (0x48, 0x63, 0x76):
-            out["category"] = "Smart Home"
+        elif dtype in (0x64, 0x73):
+            out["category"] = "Sensor"
+            out["controllable_profile"] = ""
         return out
     if mfg_data and len(mfg_data) >= 12:
-        # Newer SwitchBot Meter/Outdoor packets carry temp/humidity in mfg 0x0969 bytes 8..10
         temp_frac = (mfg_data[8] & 0x0F) * 0.1
         temp_int = mfg_data[9] & 0x7F
         pos = bool(mfg_data[9] & 0x80)
         temp_c = (temp_int + temp_frac) if pos else -(temp_int + temp_frac)
         humidity = mfg_data[10] & 0x7F
-        if -40 <= temp_c <= 85 and 0 <= humidity <= 100:
+        if -40 <= temp_c <= 85 and 0 <= humidity <= 100 and (temp_int != 0 or humidity != 0):
+            out["category"] = "Sensor"
             out["device_type"] = "SwitchBot Meter"
+            out["controllable_profile"] = ""
             out["sensor"] = {
                 "temp_c": round(temp_c, 1),
                 "temp_f": round(temp_c * 9.0 / 5.0 + 32.0, 1),
                 "humidity_pct": humidity,
             }
             return out
-    return None
+    return out
 
 
 def _decode_govee(cid: int, payload: bytes) -> dict[str, Any] | None:
@@ -563,7 +576,7 @@ def _decode_bthome_v2(payload: bytes) -> dict[str, Any] | None:
         return None
     flags = payload[0]
     if (flags & 0xE0) != 0x40 or (flags & 0x01):
-        return None  # Not v2 or encrypted
+        return None
     sensor: dict[str, Any] = {}
     i = 1
     while i < len(payload):
@@ -604,18 +617,19 @@ def decode_ble_advertisement(
     tx_power: int | None,
     addr_type_raw: str | None,
 ) -> dict[str, Any]:
-    """Decode BLE advertisement into structured vendor, category, device_type, and protocol details."""
+    """Decode BLE advertisement into structured vendor, category, device_type, controllable_profile, and details."""
     addr_type = classify_address_type(mac, addr_type_raw, "BLE")
     vendor: str | None = None
     category = "Unknown"
     device_type = ""
+    controllable_profile = ""
     is_tracker = False
     protocols: list[str] = []
     details: dict[str, Any] = {}
 
     if addr_type == "Public":
         oui_v = lookup_oui(mac)
-        if oui_v:
+        if oui_v and oui_v.lower() != "private":
             vendor = oui_v
 
     # Normalize service UUIDs
@@ -624,15 +638,13 @@ def decode_ble_advertisement(
     for u in service_uuids or []:
         su = short_uuid(u)
         short_uuids.add(su)
-        if su in SERVICE_UUID_16:
-            svc_names.append(SERVICE_UUID_16[su])
-        else:
-            svc_names.append(su)
+        svc_names.append(SERVICE_UUID_16.get(su, su))
     for u in (service_data or {}).keys():
         su = short_uuid(u)
         short_uuids.add(su)
-        if su in SERVICE_UUID_16 and SERVICE_UUID_16[su] not in svc_names:
-            svc_names.append(SERVICE_UUID_16[su])
+        lbl = SERVICE_UUID_16.get(su, su)
+        if lbl not in svc_names:
+            svc_names.append(lbl)
 
     if svc_names:
         details["services"] = sorted(set(svc_names))
@@ -641,7 +653,7 @@ def decode_ble_advertisement(
     if manufacturer_data:
         details["mfg_hex"] = {f"0x{cid:04x}": val.hex() for cid, val in manufacturer_data.items()}
         for cid, payload in manufacturer_data.items():
-            if not vendor and cid in COMPANY_IDS:
+            if (not vendor or vendor in ("Silicon Laboratories", "Private")) and cid in COMPANY_IDS:
                 vendor = COMPANY_IDS[cid]
             if cid == 0x004C:
                 ap = _decode_apple_continuity(payload)
@@ -676,6 +688,29 @@ def decode_ble_advertisement(
                 protocols.append("Amazon BLE")
                 category = "Smart Home"
                 device_type = device_type or "Amazon Echo / Fire Device"
+            elif cid == 0x0819:
+                vendor = "Hunter Douglas"
+                protocols.append("PowerView Gen 3")
+                category = "Smart Home"
+                device_type = "Hunter Douglas PowerView Shade"
+            elif cid == 0x0878:
+                vendor = "Chamberlain (myQ)"
+                protocols.append("myQ BLE")
+                category = "Smart Home"
+                device_type = "Chamberlain / LiftMaster Garage Door"
+            elif cid == 0x0434:
+                vendor = "Hatch Baby"
+                category = "Smart Home"
+                device_type = "Hatch Rest Sound Machine"
+                controllable_profile = controllable_profile or "hatch"
+            elif cid in (0x0870, 0x06E1):
+                vendor = "Wyze Labs"
+                category = "Smart Home"
+                device_type = device_type or "Wyze Smart Device"
+            elif cid == 0x0065:
+                vendor = "HP Inc."
+                category = "Peripheral"
+                device_type = device_type or "HP Printer"
             elif cid == 0x05A7:
                 vendor = "Sonos"
                 category = "Audio"
@@ -710,18 +745,22 @@ def decode_ble_advertisement(
                     details["sensor"] = gv["sensor"]
                 else:
                     category = "Smart Home"
-                    device_type = device_type or "Govee Smart Device"
+                    device_type = device_type or "Govee Smart Light"
+                    controllable_profile = "govee"
             elif cid == 0x0969:
                 sb = _decode_switchbot(b"", payload)
                 vendor = "SwitchBot"
                 if sb:
                     category = sb["category"]
-                    device_type = sb.get("device_type", "SwitchBot Device")
+                    device_type = sb.get("device_type", "SwitchBot Bot / Device")
+                    if sb.get("controllable_profile"):
+                        controllable_profile = sb["controllable_profile"]
                     if "sensor" in sb:
                         details["sensor"] = sb["sensor"]
                 else:
                     category = "Smart Home"
                     device_type = device_type or "SwitchBot Device"
+                    controllable_profile = "switchbot"
             elif cid == 0x0499 and len(payload) >= 18 and payload[0] == 5:
                 vendor = "Ruuvi"
                 category = "Sensor"
@@ -780,6 +819,8 @@ def decode_ble_advertisement(
                     vendor = "SwitchBot"
                     category = sb["category"]
                     device_type = sb.get("device_type", "SwitchBot")
+                    if sb.get("controllable_profile"):
+                        controllable_profile = sb["controllable_profile"]
                     if "sensor" in sb:
                         details["sensor"] = sb["sensor"]
                     if "battery_pct" in sb:
@@ -798,7 +839,7 @@ def decode_ble_advertisement(
                 category = "Sensor" if category == "Unknown" else category
                 device_type = device_type or "Xiaomi MiBeacon Device"
 
-    # Service UUID category hints
+    # Service UUID category & controllability hints
     if "feed" in short_uuids or "feec" in short_uuids:
         vendor = vendor or "Tile"
         category = "Tracker"
@@ -809,6 +850,28 @@ def decode_ble_advertisement(
         category = "Tracker"
         device_type = device_type or "Samsung SmartTag"
         is_tracker = True
+    if "fdc1" in short_uuids:
+        vendor = "Hunter Douglas"
+        category = "Smart Home"
+        device_type = "Hunter Douglas PowerView Shade"
+    if "feaf" in short_uuids:
+        vendor = "Google (Nest)"
+        category = "Smart Home"
+        device_type = device_type or "Google Nest Device"
+    if "fe78" in short_uuids or "fdf7" in short_uuids:
+        vendor = "HP Inc."
+        category = "Peripheral"
+        device_type = device_type or "HP Printer"
+    if "bae55b96-7d19-458d-970c-50613d801bc9" in short_uuids:
+        category = "Smart Home"
+        device_type = device_type or "Smart Light (Silabs DMP)"
+        controllable_profile = "silabs_light"
+    if "cba20d00-224d-11e6-9fb8-0002a5d5c51b" in short_uuids or "fd3d" in short_uuids:
+        vendor = "SwitchBot"
+        category = "Smart Home" if category == "Unknown" else category
+        controllable_profile = controllable_profile or "switchbot"
+    if "1802" in short_uuids and not controllable_profile:
+        controllable_profile = "immediate_alert"
     if "180d" in short_uuids and category == "Unknown":
         category = "Wearable"
         device_type = device_type or "Heart Rate Monitor"
@@ -836,17 +899,49 @@ def decode_ble_advertisement(
         category = "TV/Media"
         device_type = device_type or "Roku Device"
 
-    # Name-based hints if still unclassified
+    # Name-based hints
     if local_name:
         ln = local_name.lower()
-        if any(k in ln for k in ("tv", "roku", "fire tv", "apple tv", "samsung", "lg webos", "marantz", "denon")):
+        if ln.startswith("ari:"):
+            vendor = "Hunter Douglas"
+            category = "Smart Home"
+            device_type = "Hunter Douglas PowerView Shade"
+        elif "bweetech" in ln:
+            vendor = "Bweetech"
+            category = "Smart Home"
+            device_type = "Bweetech Smart Light"
+            controllable_profile = controllable_profile or "silabs_light"
+        elif ln.startswith("ihoment_") or ln.startswith("govee_"):
+            vendor = "Govee"
+            category = "Smart Home"
+            device_type = f"Govee Smart Light ({local_name.split('_')[1] if '_' in local_name else local_name})"
+            controllable_profile = "govee"
+        elif "wohand" in ln:
+            vendor = "SwitchBot"
+            category = "Smart Home"
+            device_type = "SwitchBot Bot"
+            controllable_profile = "switchbot"
+        elif "hatch" in ln:
+            vendor = "Hatch Baby"
+            category = "Smart Home"
+            device_type = local_name
+            controllable_profile = controllable_profile or "hatch"
+        elif ln.startswith("c6500xk") or ln.startswith("c5500xk"):
+            vendor = "Quantum Fiber"
+            category = "Smart Home"
+            device_type = "Quantum Fiber SmartNID"
+        elif "wyze" in ln:
+            vendor = "Wyze Labs"
+            category = "Smart Home"
+            device_type = local_name
+        elif any(k in ln for k in ("tv", "roku", "fire tv", "apple tv", "samsung", "lg webos", "marantz", "denon")):
             if category in ("Unknown", "Smart Home"):
                 category = "TV/Media"
         elif any(k in ln for k in ("airpods", "buds", "bose", "sonos", "jbl", "sony wh", "sony wf", "beats", "speaker", "headphone", "soundbar")):
             category = "Audio"
         elif any(k in ln for k in ("watch", "garmin", "fitbit", "whoop", "oura", "peloton", "polar")):
             category = "Wearable"
-        elif any(k in ln for k in ("echo", "nest", "switchbot", "govee", "hue", "lutron", "rachio", "wyze", "ring", "lock", "thermostat", "plug")):
+        elif any(k in ln for k in ("echo", "nest", "switchbot", "govee", "hue", "lutron", "rachio", "ring", "lock", "thermostat", "plug")):
             if category == "Unknown":
                 category = "Smart Home"
         elif any(k in ln for k in ("keyboard", "mouse", "trackpad", "mx master", "mx keys", "controller", "gamepad", "xbox", "dualsense")):
@@ -865,6 +960,17 @@ def decode_ble_advertisement(
         details["tx_power"] = tx_power
     if is_tracker:
         details["is_tracker"] = True
+    if controllable_profile:
+        details["controllable_profile"] = controllable_profile
+
+    # Likely connectable if it advertises GATT services, has a controllable profile, or is a named Public/Random Static device
+    connectable = bool(
+        controllable_profile
+        or svc_names
+        or (local_name and addr_type in ("Public", "Random Static"))
+    )
+    if connectable:
+        details["connectable"] = True
 
     return {
         "addr_type": addr_type,
@@ -872,5 +978,7 @@ def decode_ble_advertisement(
         "category": category,
         "device_type": device_type,
         "is_tracker": is_tracker,
+        "controllable_profile": controllable_profile,
+        "connectable": connectable,
         "details": details,
     }

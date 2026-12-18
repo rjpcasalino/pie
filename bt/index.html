@@ -18,6 +18,7 @@
     --red: #ef4444;
     --purple: #a78bfa;
     --cyan: #06b6d4;
+    --emerald: #10b981;
   }
   * { box-sizing: border-box; }
   body {
@@ -41,10 +42,10 @@
   .chip.ok { border-color: rgba(34,197,94,0.45); }
   .chip.warn { border-color: rgba(245,158,11,0.5); color: var(--amber); }
 
-  main { max-width: 1440px; margin: 0 auto; padding: 16px 20px 60px; }
+  main { max-width: 1480px; margin: 0 auto; padding: 16px 20px 60px; }
 
   .stats {
-    display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 16px;
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 10px; margin-bottom: 16px;
   }
   .card {
     background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px;
@@ -53,6 +54,7 @@
   .card .v { font-size: 24px; font-weight: 700; margin-top: 2px; }
   .card.tracker .v { color: var(--red); }
   .card.active .v { color: var(--green); }
+  .card.ctrl .v { color: var(--emerald); }
   .card.classic .v { color: var(--purple); }
   .card.sensor .v { color: var(--cyan); }
 
@@ -63,7 +65,7 @@
   .tabs { display: flex; flex-wrap: wrap; gap: 6px; }
   .tab {
     background: var(--panel); border: 1px solid var(--border); color: var(--muted);
-    padding: 6px 12px; border-radius: 8px; cursor: pointer; font-size: 13px; font-weight: 500;
+    padding: 6px 11px; border-radius: 8px; cursor: pointer; font-size: 13px; font-weight: 500;
   }
   .tab.active { background: var(--accent); color: #061326; border-color: var(--accent); font-weight: 700; }
   .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -71,17 +73,29 @@
     background: var(--panel); border: 1px solid var(--border); color: var(--text);
     padding: 6px 10px; border-radius: 8px; font-size: 13px;
   }
-  input[type="search"] { width: 220px; }
+  input[type="search"] { width: 210px; }
   label.toggle { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12.5px; cursor: pointer; }
   button.btn { cursor: pointer; }
   button.btn:hover { border-color: var(--accent); color: var(--accent); }
+  button.btn-accent {
+    background: rgba(16,185,129,0.16); border: 1px solid rgba(16,185,129,0.5); color: #6ee7b7;
+    padding: 6px 11px; border-radius: 8px; font-size: 13px; font-weight: 600; cursor: pointer;
+  }
+  button.btn-accent:hover { background: rgba(16,185,129,0.28); }
+  button.btn-accent:disabled { opacity: 0.5; cursor: wait; }
+
+  .toast {
+    display: none; margin-bottom: 12px; padding: 10px 14px; border-radius: 8px;
+    background: rgba(56,189,248,0.12); border: 1px solid rgba(56,189,248,0.35); color: var(--text); font-size: 13px;
+  }
+  .toast.show { display: block; }
 
   .table-wrap {
     background: var(--panel); border: 1px solid var(--border); border-radius: 10px; overflow-x: auto;
   }
-  table { width: 100%; border-collapse: collapse; min-width: 900px; }
+  table { width: 100%; border-collapse: collapse; min-width: 960px; }
   th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid rgba(37,51,88,0.6); vertical-align: middle; }
-  th { font-size: 11px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted); background: var(--panel2); cursor: pointer; user-select: none; }
+  th { font-size: 11px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted); background: var(--panel2); user-select: none; }
   tr.row:hover { background: rgba(56,189,248,0.07); cursor: pointer; }
   tr.stale { opacity: 0.62; }
 
@@ -90,11 +104,13 @@
   .bar-fg { height: 100%; border-radius: 4px; }
   .badge {
     display: inline-block; padding: 2px 7px; border-radius: 6px; font-size: 11px; font-weight: 600;
-    border: 1px solid transparent; white-space: nowrap;
+    border: 1px solid transparent; white-space: nowrap; margin-right: 4px; margin-top: 2px;
   }
   .b-ble { background: rgba(56,189,248,0.14); color: var(--accent); border-color: rgba(56,189,248,0.3); }
   .b-classic { background: rgba(167,139,250,0.16); color: var(--purple); border-color: rgba(167,139,250,0.35); }
   .b-dual { background: rgba(34,197,94,0.16); color: var(--green); border-color: rgba(34,197,94,0.35); }
+  .b-ctrl { background: rgba(16,185,129,0.2); color: #6ee7b7; border-color: rgba(16,185,129,0.5); }
+  .b-conn { background: rgba(56,189,248,0.1); color: #7dd3fc; border-color: rgba(56,189,248,0.28); }
   .b-tracker { background: rgba(239,68,68,0.18); color: #fca5a5; border-color: rgba(239,68,68,0.45); }
   .b-sensor { background: rgba(6,182,212,0.16); color: #67e8f9; border-color: rgba(6,182,212,0.35); }
   .b-cat { background: var(--panel2); color: var(--muted); border-color: var(--border); }
@@ -106,36 +122,56 @@
   .pin { color: var(--amber); margin-right: 4px; }
 
   .drawer-backdrop {
-    position: fixed; inset: 0; background: rgba(5,8,18,0.68); display: none; justify-content: flex-end; z-index: 50;
+    position: fixed; inset: 0; background: rgba(5,8,18,0.72); display: none; justify-content: flex-end; z-index: 50;
   }
   .drawer-backdrop.open { display: flex; }
   .drawer {
-    width: min(520px, 96vw); background: var(--panel); border-left: 1px solid var(--border);
-    height: 100%; overflow-y: auto; padding: 18px 20px;
+    width: min(600px, 98vw); background: var(--panel); border-left: 1px solid var(--border);
+    height: 100%; overflow-y: auto; padding: 18px 20px 40px;
   }
   .drawer h2 { margin: 0 0 4px; font-size: 18px; }
   .drawer .sec { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border); }
   .drawer .sec h3 { margin: 0 0 8px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.7px; color: var(--muted); }
-  .kv { display: grid; grid-template-columns: 130px 1fr; gap: 6px 10px; font-size: 13px; }
+  .kv { display: grid; grid-template-columns: 140px 1fr; gap: 6px 10px; font-size: 13px; }
   .kv .k { color: var(--muted); }
   pre.json {
     background: #080d1a; border: 1px solid var(--border); border-radius: 8px; padding: 10px;
-    font-size: 11.5px; overflow-x: auto; color: #cbd5e1; max-height: 280px;
+    font-size: 11.5px; overflow-x: auto; color: #cbd5e1; max-height: 260px;
   }
   .form-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .form-row input[type="text"] {
-    flex: 1; min-width: 180px; background: var(--panel2); border: 1px solid var(--border);
-    color: var(--text); padding: 7px 10px; border-radius: 8px;
+    flex: 1; min-width: 150px; background: var(--panel2); border: 1px solid var(--border);
+    color: var(--text); padding: 6px 10px; border-radius: 8px; font-size: 13px;
   }
   .btn-primary {
     background: var(--accent); color: #061326; border: none; padding: 7px 12px; border-radius: 8px;
-    font-weight: 700; cursor: pointer;
+    font-weight: 700; cursor: pointer; font-size: 13px;
+  }
+  .btn-emerald {
+    background: var(--emerald); color: #042117; border: none; padding: 7px 12px; border-radius: 8px;
+    font-weight: 700; cursor: pointer; font-size: 13px;
   }
   .btn-secondary {
-    background: var(--panel2); color: var(--text); border: 1px solid var(--border); padding: 7px 12px;
-    border-radius: 8px; cursor: pointer;
+    background: var(--panel2); color: var(--text); border: 1px solid var(--border); padding: 6px 11px;
+    border-radius: 8px; cursor: pointer; font-size: 12.5px;
   }
   .btn-secondary:hover { border-color: var(--accent); }
+  .cmd-out {
+    margin-top: 8px; padding: 8px 10px; border-radius: 8px; background: #080d1a;
+    border: 1px solid var(--border); font-family: ui-monospace, monospace; font-size: 12px; color: #93c5fd;
+    white-space: pre-wrap; word-break: break-all;
+  }
+  .gatt-svc {
+    background: #0a1122; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin-bottom: 10px;
+  }
+  .gatt-svc-hdr { font-weight: 600; font-size: 12.5px; color: var(--accent); margin-bottom: 8px; }
+  .gatt-ch {
+    border-top: 1px solid rgba(37,51,88,0.55); padding: 8px 0;
+  }
+  .gatt-ch:first-of-type { border-top: none; padding-top: 0; }
+  .gatt-val {
+    margin-top: 4px; font-family: ui-monospace, monospace; font-size: 11.5px; color: #86efac;
+  }
   svg.spark { width: 100%; height: 92px; background: #080d1a; border: 1px solid var(--border); border-radius: 8px; }
 </style>
 </head>
@@ -147,20 +183,23 @@
 
 <main>
   <section class="stats" id="stats"></section>
+  <div class="toast" id="toast"></div>
 
   <section class="toolbar">
     <div class="tabs" id="tabs">
       <button class="tab active" data-filter="active">Active (&lt;2m)</button>
-      <button class="tab" data-filter="all">All (24h+)</button>
+      <button class="tab" data-filter="controllable">⚡ Controllable</button>
+      <button class="tab" data-filter="Smart Home">Smart Home</button>
       <button class="tab" data-filter="named">Named &amp; Labeled</button>
       <button class="tab" data-filter="Tracker">Trackers / AirTags</button>
       <button class="tab" data-filter="Classic">Classic BR/EDR</button>
       <button class="tab" data-filter="Audio">Audio &amp; Media</button>
       <button class="tab" data-filter="Sensor">Sensors</button>
-      <button class="tab" data-filter="Apple">Apple</button>
+      <button class="tab" data-filter="all">All (24h+)</button>
     </div>
     <div class="controls">
-      <label class="toggle"><input type="checkbox" id="hideRpa" /> Hide unnamed rotating RPAs</label>
+      <button class="btn-accent" id="batchBtn" onclick="runBatchIdentify()">Auto-Identify Nearby</button>
+      <label class="toggle"><input type="checkbox" id="hideRpa" /> Hide unnamed RPAs</label>
       <input type="search" id="search" placeholder="Search MAC, name, vendor..." />
       <select id="sortBy">
         <option value="rssi">Sort: Strongest RSSI</option>
@@ -180,7 +219,7 @@
           <th>Signal / Proximity</th>
           <th>Device</th>
           <th>MAC &amp; Addr Type</th>
-          <th>Transport</th>
+          <th>Transport / Control</th>
           <th>Category</th>
           <th>Decoded Details / Sensors</th>
           <th>Sightings</th>
@@ -208,9 +247,7 @@ function fmtAge(ts) {
   if (d < 86400) return Math.floor(d/3600) + 'h ago';
   return Math.floor(d/86400) + 'd ago';
 }
-function fmtTime(ts) {
-  return new Date(ts * 1000).toLocaleString();
-}
+function fmtTime(ts) { return new Date(ts * 1000).toLocaleString(); }
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
@@ -225,10 +262,22 @@ function rssiPct(r) {
   if (r == null) return 0;
   return Math.max(5, Math.min(100, Math.round((r + 100) * 1.65)));
 }
+function ctrlLabel(d) {
+  const p = d.controllable_profile || '';
+  if (p === 'switchbot') return '⚡ SwitchBot';
+  if (p === 'govee') return '⚡ Govee Light';
+  if (p === 'silabs_light') return '⚡ Smart Light';
+  if (p === 'immediate_alert') return '⚡ Beep Alert';
+  if (p === 'hatch') return '⚡ Hatch Rest';
+  if (p === 'gatt_writable') return `⚡ GATT Writable (${d.writable_count || '?'})`;
+  return '';
+}
 function summarizeDetails(d) {
   const det = d.details || {};
   const parts = [];
   if (d.device_type) parts.push(d.device_type);
+  if (det.probe && det.probe.model && !parts.includes(det.probe.model)) parts.push(det.probe.model);
+  if (det.probe && det.probe.firmware) parts.push('FW ' + det.probe.firmware);
   if (det.sensor) {
     const s = det.sensor;
     if (s.temp_f !== undefined) parts.push(`${s.temp_f}°F (${s.temp_c}°C)`);
@@ -244,12 +293,20 @@ function summarizeDetails(d) {
     if (b.case_pct !== undefined) bp.push(`Case:${b.case_pct}%`);
     if (bp.length) parts.push(bp.join(' '));
   }
+  if (det.probe && det.probe.battery_pct !== undefined) parts.push(`Bat ${det.probe.battery_pct}%`);
   if (det.tracker_state) parts.push(det.tracker_state);
   if (det.activity) parts.push(det.activity);
   if (det.cod && det.cod.description) parts.push(det.cod.description);
   if (det.ibeacon) parts.push(`Major:${det.ibeacon.major} Minor:${det.ibeacon.minor}`);
   if (!parts.length && det.services && det.services.length) parts.push(det.services.slice(0,3).join(', '));
   return parts.join(' · ');
+}
+
+function showToast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  setTimeout(() => el.classList.remove('show'), 9000);
 }
 
 function renderStats(st) {
@@ -262,11 +319,11 @@ function renderStats(st) {
 
   document.getElementById('stats').innerHTML = `
     <div class="card active"><div class="k">Active Now (&lt;2m)</div><div class="v">${st.active_2m}</div></div>
+    <div class="card ctrl"><div class="k">Controllable / GATT</div><div class="v">${st.controllable_total || 0}</div></div>
     <div class="card"><div class="k">Seen Last 24h</div><div class="v">${st.total_24h}</div></div>
     <div class="card tracker"><div class="k">Trackers / AirTags</div><div class="v">${st.trackers_24h}</div></div>
     <div class="card classic"><div class="k">Classic BR/EDR</div><div class="v">${st.classic_total}</div></div>
     <div class="card sensor"><div class="k">Sensors</div><div class="v">${st.sensors_total}</div></div>
-    <div class="card"><div class="k">Rotating RPAs (24h)</div><div class="v">${st.rpa_24h}</div></div>
     <div class="card"><div class="k">BLE / Classic Scans</div><div class="v" style="font-size:18px">${st.ble_packets} / ${st.classic_sweeps}</div></div>
   `;
 }
@@ -280,13 +337,14 @@ function renderTable() {
   let list = devices.filter(d => {
     if (d.hidden) return false;
     if (currentFilter === 'active' && (now - d.last_seen) > 120) return false;
+    if (currentFilter === 'controllable' && !d.controllable_profile) return false;
     if (currentFilter === 'named' && !d.name && !d.label) return false;
     if (currentFilter === 'Classic' && d.transport !== 'Classic' && d.transport !== 'Dual') return false;
     if (currentFilter === 'Audio' && d.category !== 'Audio' && d.category !== 'TV/Media') return false;
-    if (['Tracker','Sensor','Apple'].includes(currentFilter) && d.category !== currentFilter) return false;
+    if (['Tracker','Sensor','Smart Home'].includes(currentFilter) && d.category !== currentFilter) return false;
     if (hideRpa && d.addr_type === 'Rotating RPA' && !d.name && !d.label && d.category !== 'Tracker') return false;
     if (q) {
-      const hay = [d.mac, d.name, d.label, d.vendor, d.category, d.device_type, summarizeDetails(d)].join(' ').toLowerCase();
+      const hay = [d.mac, d.name, d.label, d.vendor, d.category, d.device_type, d.controllable_profile, summarizeDetails(d)].join(' ').toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -313,6 +371,7 @@ function renderTable() {
     const title = d.label || d.name || d.device_type || d.vendor || '(Unnamed Device)';
     const sub = [d.label && d.name ? d.name : null, d.vendor || null].filter(Boolean).join(' · ');
     const r = d.rssi_last;
+    const ctrl = ctrlLabel(d);
     return `<tr class="row ${stale}" onclick="openDrawer('${esc(d.mac)}')">
       <td>
         <div class="rssi-box">
@@ -329,7 +388,10 @@ function renderTable() {
         <div class="mono">${esc(d.mac)}</div>
         <span class="badge ${addrClass}">${esc(d.addr_type)}</span>
       </td>
-      <td><span class="badge ${trClass}">${esc(d.transport)}</span></td>
+      <td>
+        <span class="badge ${trClass}">${esc(d.transport)}</span>
+        ${ctrl ? `<br/><span class="badge b-ctrl">${esc(ctrl)}</span>` : (d.connectable ? `<br/><span class="badge b-conn">${d.probed ? 'Probed' : 'Connectable'}</span>` : '')}
+      </td>
       <td><span class="badge ${catClass}">${esc(d.category)}</span></td>
       <td>${esc(summarizeDetails(d)) || '<span class="sub">—</span>'}</td>
       <td class="mono">${d.sightings}</td>
@@ -342,7 +404,7 @@ function buildSparkline(pts) {
   if (!pts || pts.length < 2) {
     return '<div class="sub" style="padding:10px">Collecting RSSI history samples...</div>';
   }
-  const w = 460, h = 92, pad = 10;
+  const w = 520, h = 92, pad = 10;
   const minT = pts[0].ts, maxT = Math.max(minT + 1, pts[pts.length - 1].ts);
   const minR = -100, maxR = -30;
   const coords = pts.map(p => {
@@ -359,6 +421,95 @@ function buildSparkline(pts) {
   </svg>`;
 }
 
+function renderQuickControls(d) {
+  const p = d.controllable_profile || '';
+  const mac = esc(d.mac);
+  let btns = '';
+  if (p === 'switchbot') {
+    btns = `
+      <button class="btn-emerald" onclick="sendCmd('${mac}','switchbot_press')">Press</button>
+      <button class="btn-primary" onclick="sendCmd('${mac}','switchbot_on')">Turn On</button>
+      <button class="btn-secondary" onclick="sendCmd('${mac}','switchbot_off')">Turn Off</button>
+    `;
+  } else if (p === 'govee') {
+    btns = `
+      <button class="btn-emerald" onclick="sendCmd('${mac}','govee_on')">Turn On</button>
+      <button class="btn-secondary" onclick="sendCmd('${mac}','govee_off')">Turn Off</button>
+      <input type="color" id="goveeColor" value="#38bdf8" style="height:32px;width:44px;background:none;border:1px solid var(--border);border-radius:6px;cursor:pointer"/>
+      <button class="btn-primary" onclick="sendCmd('${mac}','govee_color',{color:document.getElementById('goveeColor').value})">Set Color</button>
+      <input type="range" id="goveeBri" min="1" max="100" value="80" style="width:90px"/>
+      <button class="btn-secondary" onclick="sendCmd('${mac}','govee_brightness',{brightness:document.getElementById('goveeBri').value})">Brightness</button>
+    `;
+  } else if (p === 'silabs_light') {
+    btns = `
+      <button class="btn-emerald" onclick="sendCmd('${mac}','silabs_light_on')">Light On</button>
+      <button class="btn-secondary" onclick="sendCmd('${mac}','silabs_light_off')">Light Off</button>
+      <button class="btn-primary" onclick="sendCmd('${mac}','silabs_light_read')">Read State</button>
+    `;
+  } else if (p === 'immediate_alert') {
+    btns = `
+      <button class="btn-emerald" onclick="sendCmd('${mac}','alert_high')">Beep (High)</button>
+      <button class="btn-primary" onclick="sendCmd('${mac}','alert_mild')">Beep (Mild)</button>
+      <button class="btn-secondary" onclick="sendCmd('${mac}','alert_off')">Stop Alert</button>
+    `;
+  } else {
+    return '';
+  }
+  return `
+    <div class="sec">
+      <h3>⚡ Quick Device Controls (${esc(ctrlLabel(d))})</h3>
+      <div class="form-row">${btns}</div>
+      <div id="cmdOut"></div>
+    </div>
+  `;
+}
+
+function renderGattExplorer(d) {
+  const svcs = d.details && d.details.probe && d.details.probe.gatt && d.details.probe.gatt.services;
+  if (!svcs || !svcs.length) return '';
+  const mac = esc(d.mac);
+  return `
+    <div class="sec">
+      <h3>GATT Characteristic Explorer (${svcs.length} Services)</h3>
+      <div id="gattOut"></div>
+      ${svcs.map(s => `
+        <div class="gatt-svc">
+          <div class="gatt-svc-hdr">${esc(s.desc || 'Service')} <span class="mono sub">${esc(s.uuid)}</span></div>
+          ${(s.chars || []).map(ch => {
+            const props = ch.props || [];
+            const canRead = props.includes('read');
+            const canWrite = props.includes('write') || props.includes('write-without-response');
+            const resp = props.includes('write') && !props.includes('write-without-response');
+            const cid = 'w_' + ch.uuid.replace(/[^a-z0-9]/gi, '');
+            const val = ch.value ? `${ch.value.text ? '"' + ch.value.text + '" · ' : ''}0x${ch.value.hex}${ch.value.uint8 !== undefined ? ' (' + ch.value.uint8 + ')' : ''}` : '';
+            return `
+              <div class="gatt-ch">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
+                  <div>
+                    <b>${esc(ch.desc || 'Characteristic')}</b>
+                    <span class="mono sub">${esc(ch.uuid)}</span>
+                  </div>
+                  <div>${props.map(pr => `<span class="badge ${pr.includes('write') ? 'b-ctrl' : 'b-cat'}">${esc(pr)}</span>`).join('')}</div>
+                </div>
+                ${val ? `<div class="gatt-val">Last read: ${esc(val)}</div>` : ''}
+                ${(canRead || canWrite) ? `
+                  <div class="form-row" style="margin-top:6px">
+                    ${canRead ? `<button class="btn-secondary" onclick="gattRead('${mac}','${esc(ch.uuid)}')">Read</button>` : ''}
+                    ${canWrite ? `
+                      <input type="text" id="${cid}" placeholder="Hex bytes (e.g. 570100)" style="max-width:200px"/>
+                      <button class="btn-primary" onclick="gattWrite('${mac}','${esc(ch.uuid)}','${cid}',${resp})">Write</button>
+                    ` : ''}
+                  </div>
+                ` : ''}
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `).join('')}
+    </div>
+  `;
+}
+
 async function openDrawer(mac) {
   selectedMac = mac;
   document.getElementById('backdrop').classList.add('open');
@@ -370,15 +521,17 @@ async function openDrawer(mac) {
     <div style="display:flex;justify-content:space-between;align-items:start;gap:10px">
       <div>
         <h2>${esc(d.label || d.name || d.device_type || d.mac)}</h2>
-        <div class="mono sub">${esc(d.mac)} · ${esc(d.transport)} · ${esc(d.addr_type)}</div>
+        <div class="mono sub">${esc(d.mac)} · ${esc(d.transport)} · ${esc(d.addr_type)} ${ctrlLabel(d) ? '· ' + esc(ctrlLabel(d)) : ''}</div>
       </div>
       <button class="btn-secondary" onclick="closeDrawer()">✕</button>
     </div>
 
+    ${renderQuickControls(d)}
+
     <div class="sec">
       <h3>Label &amp; Tracking</h3>
       <div class="form-row">
-        <input type="text" id="lblInput" value="${esc(d.label || '')}" placeholder="Assign friendly name (e.g. Ryan's AirPods)" />
+        <input type="text" id="lblInput" value="${esc(d.label || '')}" placeholder="Assign friendly name (e.g. Office SwitchBot)" />
         <button class="btn-primary" onclick="saveMeta('${esc(d.mac)}')">Save</button>
         <button class="btn-secondary" onclick="togglePin('${esc(d.mac)}', ${d.pinned ? 'false' : 'true'})">${d.pinned ? 'Unpin' : '★ Pin'}</button>
         <button class="btn-secondary" onclick="hideDev('${esc(d.mac)}')">Hide</button>
@@ -406,13 +559,15 @@ async function openDrawer(mac) {
       <h3>Active Deep Probe (GATT / SDP)</h3>
       <div class="form-row" style="margin-bottom:8px">
         <button class="btn-primary" id="probeBtn" onclick="runProbe('${esc(d.mac)}')">Run GATT / SDP Probe</button>
-        <span class="sub" id="probeMsg">Connects briefly to read Device Info, Battery &amp; Services</span>
+        <span class="sub" id="probeMsg">Pauses BLE scan briefly to read Device Info, Battery &amp; Services</span>
       </div>
-      ${d.details && d.details.probe ? `<pre class="json">${esc(JSON.stringify(d.details.probe, null, 2))}</pre>` : ''}
+      ${d.details && d.details.probe && d.details.probe.gatt_error ? `<div class="cmd-out" style="color:#fca5a5">Last probe error: ${esc(d.details.probe.gatt_error)}</div>` : ''}
     </div>
 
+    ${renderGattExplorer(d)}
+
     <div class="sec">
-      <h3>Decoded Protocol &amp; Raw Advertisement Data</h3>
+      <h3>Raw Decoded Advertisement &amp; Metadata</h3>
       <pre class="json">${esc(JSON.stringify(d.details || {}, null, 2))}</pre>
     </div>
   `;
@@ -452,16 +607,69 @@ async function runProbe(mac) {
   const btn = document.getElementById('probeBtn');
   const msg = document.getElementById('probeMsg');
   btn.disabled = true;
-  msg.textContent = 'Probing device (up to 15s)...';
+  msg.textContent = 'Pausing scan & probing GATT/SDP (up to 15s)...';
   try {
     const res = await (await fetch('/api/probe/' + encodeURIComponent(mac), {method:'POST'})).json();
-    msg.textContent = res.ok ? 'Probe complete!' : ('Probe error: ' + (res.error || 'failed'));
+    msg.textContent = res.ok ? 'Probe complete!' : ('Probe failed: ' + (res.gatt_error || res.error || 'timeout'));
     await refresh();
     openDrawer(mac);
   } catch (e) {
     msg.textContent = 'Error: ' + e;
     btn.disabled = false;
   }
+}
+async function runBatchIdentify() {
+  const btn = document.getElementById('batchBtn');
+  btn.disabled = true;
+  btn.textContent = 'Probing nearby...';
+  showToast('Pausing BLE scan to auto-identify up to 6 strongest nearby connectable devices...');
+  try {
+    const res = await (await fetch('/api/probe-batch', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({limit: 6})
+    })).json();
+    const okCount = (res.probed || []).filter(p => p.ok).length;
+    showToast(`Auto-identify finished: ${okCount}/${(res.probed || []).length} devices responded to GATT probe.`);
+    await refresh();
+  } catch (e) {
+    showToast('Auto-identify error: ' + e);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Auto-Identify Nearby';
+  }
+}
+async function sendCmd(mac, action, extra = {}) {
+  const out = document.getElementById('cmdOut');
+  out.innerHTML = `<div class="cmd-out">Sending ${esc(action)}...</div>`;
+  try {
+    const res = await (await fetch('/api/command/' + encodeURIComponent(mac), {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({action, ...extra})
+    })).json();
+    out.innerHTML = `<div class="cmd-out" style="color:${res.ok ? '#86efac' : '#fca5a5'}">${esc(JSON.stringify(res, null, 2))}</div>`;
+  } catch (e) {
+    out.innerHTML = `<div class="cmd-out" style="color:#fca5a5">Error: ${esc(e)}</div>`;
+  }
+}
+async function gattRead(mac, uuid) {
+  const out = document.getElementById('gattOut');
+  out.innerHTML = `<div class="cmd-out">Reading ${esc(uuid)}...</div>`;
+  const res = await (await fetch('/api/gatt/' + encodeURIComponent(mac) + '/read', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({uuid})
+  })).json();
+  out.innerHTML = `<div class="cmd-out" style="color:${res.ok ? '#86efac' : '#fca5a5'}">${esc(JSON.stringify(res, null, 2))}</div>`;
+}
+async function gattWrite(mac, uuid, inputId, response) {
+  const hex = document.getElementById(inputId).value.trim();
+  if (!hex) return;
+  const out = document.getElementById('gattOut');
+  out.innerHTML = `<div class="cmd-out">Writing 0x${esc(hex)} to ${esc(uuid)}...</div>`;
+  const res = await (await fetch('/api/gatt/' + encodeURIComponent(mac) + '/write', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({uuid, hex, response})
+  })).json();
+  out.innerHTML = `<div class="cmd-out" style="color:${res.ok ? '#86efac' : '#fca5a5'}">${esc(JSON.stringify(res, null, 2))}</div>`;
 }
 
 async function refresh() {
@@ -489,7 +697,7 @@ document.getElementById('hideRpa').addEventListener('change', renderTable);
 document.getElementById('sortBy').addEventListener('change', renderTable);
 
 refresh();
-setInterval(refresh, 3500);
+setInterval(refresh, 4000);
 </script>
 </body>
 </html>
