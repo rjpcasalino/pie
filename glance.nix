@@ -113,6 +113,7 @@ in
       PYTHONPATH = "${glanceSrc}";
     };
     serviceConfig = {
+      EnvironmentFile = "-/var/lib/seattle-glance/secrets.env";
       ExecStart = "${glancePython}/bin/python3 ${glanceSrc}/glance.py --interval 900";
       Restart = "always";
       RestartSec = 10;

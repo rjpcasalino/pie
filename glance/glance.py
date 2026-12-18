@@ -1,30 +1,32 @@
 #!/usr/bin/env python3
 """Seattle Glance Board for Raspberry Pi + Waveshare 2.7" e-Paper HAT V2 (264x176).
 
-Data sources (100% free, no API keys):
+Data sources:
+- Rock DNS Insights: AdGuard Home (/control/stats) + Glances (:61208) on 192.168.12.80
 - Weather & 5-day forecast: Open-Meteo (Seattle 47.6062, -122.3321)
 - Air Quality (US AQI / PM2.5): Open-Meteo Air Quality API
-- Puget Sound Tides: NOAA CO-OPS Station 9447130 (Seattle, MLLW)
 
 HAT Buttons (BCM GPIO):
 - Key 1 (GPIO 5):  Today (Weather + AQI + Sunrise/Sunset)
 - Key 2 (GPIO 6):  5-Day Forecast
-- Key 3 (GPIO 13): Puget Sound Tides
+- Key 3 (GPIO 13): Rock DNS Insights (AdGuard Home + OpenBSD Health)
 - Key 4 (GPIO 19): Force Refresh
 """
 import argparse
+import base64
 import datetime
 import json
 import os
+import ssl
 import time
 import urllib.request
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 W, H = 264, 176
 LAT, LON = 47.6062, -122.3321
-NOAA_STATION = "9447130"  # Seattle, Puget Sound
+ROCK_IP = "192.168.12.80"
 
-BTN_PINS = {5: "today", 6: "forecast", 13: "tides", 19: "refresh"}
+BTN_PINS = {5: "today", 6: "forecast", 13: "rock", 19: "refresh"}
 BTN_DOUBLE = {5: "homelab", 6: "ota", 13: "qr", 19: "invert"}
 DOUBLE_PRESS_SEC = 0.40
 
@@ -87,16 +89,26 @@ def fetch_all_data():
     except Exception as e:
         data["aqi_err"] = str(e)
 
-    # 3. NOAA Tides (Seattle 9447130)
+    # 3. Rock DNS Insights (AdGuard Home + Glances)
+    rock = {}
     try:
-        t_url = (
-            f"https://api.tidesandcurrents.noaa.gov/api/prod/datagetter?date=today"
-            f"&station={NOAA_STATION}&product=predictions&datum=MLLW&time_zone=lst_ldt"
-            "&interval=hilo&units=english&format=json"
-        )
-        data["tides"] = fetch_json(t_url)
+        rock["glances"] = fetch_json(f"http://{ROCK_IP}:61208/api/4/quicklook", timeout=3)
     except Exception as e:
-        data["tides_err"] = str(e)
+        rock["glances_err"] = str(e)
+    try:
+        user = os.environ.get("ADGUARD_USER", "")
+        pw = os.environ.get("ADGUARD_PASS", "")
+        headers = {"User-Agent": "seattle-epaper-glance/1.0"}
+        if user and pw:
+            tok = base64.b64encode(f"{user}:{pw}".encode()).decode()
+            headers["Authorization"] = f"Basic {tok}"
+        ctx = ssl._create_unverified_context()
+        req = urllib.request.Request(f"https://{ROCK_IP}/control/stats", headers=headers)
+        with urllib.request.urlopen(req, timeout=4, context=ctx) as resp:
+            rock["adguard"] = json.loads(resp.read().decode("utf-8"))
+    except Exception as e:
+        rock["adguard_err"] = str(e)
+    data["rock"] = rock
 
     return data
 
@@ -110,7 +122,7 @@ def draw_header(draw, title, updated, f_title, f_small):
 
 def draw_footer(draw, active, f_small):
     draw.line((0, H - 18, W - 1, H - 18), fill=0)
-    labels = [("1:Today", "today"), ("2:5-Day", "forecast"), ("3:Tides", "tides"), ("4:Sync", "refresh")]
+    labels = [("1:Today", "today"), ("2:5-Day", "forecast"), ("3:Rock", "rock"), ("4:Sync", "refresh")]
     x = 6
     for text, key in labels:
         tw = draw.textlength(text, font=f_small)
@@ -214,34 +226,48 @@ def render_forecast(data):
     return img
 
 
-def render_tides(data):
+def render_rock(data):
     img = Image.new("1", (W, H), 1)
     d = ImageDraw.Draw(img)
     f_med = load_font(15, bold=True)
-    f_txt = load_font(13, bold=False)
+    f_big = load_font(22, bold=True)
+    f_txt = load_font(12, bold=False)
     f_sm = load_font(11, bold=False)
 
-    draw_header(d, "PUGET SOUND TIDES", data.get("fetched", ""), f_med, f_sm)
-    d.text((8, 26), "Seattle (NOAA 9447130) • MLLW", font=f_sm, fill=0)
+    draw_header(d, "ROCK DNS INSIGHTS", data.get("fetched", ""), f_med, f_sm)
+    rock = data.get("rock", {})
+    ag = rock.get("adguard")
+    gl = rock.get("glances")
 
-    preds = data.get("tides", {}).get("predictions", [])
-    y = 46
-    for p in preds[:4]:
-        t_raw = p.get("t", "")
-        try:
-            dt = datetime.datetime.strptime(t_raw, "%Y-%m-%d %H:%M")
-            t_str = dt.strftime("%I:%M %p").lstrip("0")
-        except Exception:
-            t_str = t_raw
-        kind = "HIGH" if p.get("type") == "H" else "LOW "
-        val = float(p.get("v", 0.0))
-        d.text((10, y), f"{kind}   {t_str:>8}    {val:>5.2f} ft", font=f_txt, fill=0)
-        y += 24
+    if ag:
+        q = int(ag.get("num_dns_queries", 0))
+        b = int(ag.get("num_blocked_filtering", 0))
+        pct = (100.0 * b / q) if q else 0.0
+        ms = float(ag.get("avg_processing_time", 0.0)) * 1000.0
+        d.text((8, 28), f"{q:,}", font=f_big, fill=0)
+        d.text((8, 53), "DNS Queries (24h)", font=f_sm, fill=0)
 
-    if not preds:
-        d.text((10, 60), "No tide data available", font=f_txt, fill=0)
+        d.line((136, 28, 136, 72), fill=0)
+        d.text((144, 28), f"{pct:.1f}%", font=f_big, fill=0)
+        d.text((144, 53), f"Blocked ({b:,})", font=f_sm, fill=0)
 
-    draw_footer(d, "tides", f_sm)
+        d.line((6, 76, W - 6, 76), fill=0)
+        top_blk = ag.get("top_blocked_domains", [])
+        top_dom = next(iter(top_blk[0].keys()), "-") if top_blk else "-"
+        d.text((8, 82), f"Avg DNS: {ms:.1f} ms", font=f_txt, fill=0)
+        d.text((8, 100), f"Top Blk: {top_dom[:24]}", font=f_txt, fill=0)
+    else:
+        d.text((8, 42), "AdGuard API unreachable", font=f_txt, fill=0)
+
+    d.line((6, 122, W - 6, 122), fill=0)
+    if gl:
+        cpu = round(gl.get("cpu", 0))
+        mem = round(gl.get("mem", 0))
+        d.text((8, 130), f"OpenBSD: ONLINE  CPU {cpu}%  MEM {mem}%", font=f_sm, fill=0)
+    else:
+        d.text((8, 130), "OpenBSD: OFFLINE (192.168.12.80)", font=f_sm, fill=0)
+
+    draw_footer(d, "rock", f_sm)
     return img
 
 
@@ -337,8 +363,8 @@ def render_qr(data):
 def render_view(view, data, dark=False):
     if view == "forecast":
         img = render_forecast(data)
-    elif view == "tides":
-        img = render_tides(data)
+    elif view == "rock":
+        img = render_rock(data)
     elif view == "homelab":
         img = render_homelab(data)
     elif view == "ota":
@@ -362,7 +388,7 @@ def main():
 
     if args.preview:
         os.makedirs(args.preview, exist_ok=True)
-        for v in ("today", "forecast", "tides"):
+        for v in ("today", "forecast", "rock"):
             out = os.path.join(args.preview, f"{v}.png")
             render_view(v, data).save(out)
             print(f"Wrote {out}")
@@ -387,7 +413,7 @@ def main():
         },
     )
 
-    view = "today"
+    view = "rock"
     dark = False
     last_fetch = time.monotonic()
 
