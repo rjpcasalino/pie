@@ -41,6 +41,7 @@ log = logging.getLogger("bt-radar")
 
 DATA_DIR = Path(os.environ.get("BT_RADAR_DATA_DIR", "/var/lib/bt-radar"))
 DB_PATH = DATA_DIR / "bt_radar.db"
+EFFECTS_PATH = DATA_DIR / "effects.json"
 WEB_DIR = Path(__file__).resolve().parent
 HTTP_PORT = int(os.environ.get("BT_RADAR_HTTP_PORT", "8080"))
 HTTPS_PORT = int(os.environ.get("BT_RADAR_HTTPS_PORT", "443"))
@@ -129,7 +130,9 @@ def discover_adapters() -> list[dict[str, Any]]:
     adapters: list[dict[str, Any]] = []
     for hci_path in sorted(glob.glob("/sys/class/bluetooth/hci*")):
         hci = os.path.basename(hci_path)
-        idx = int(hci.replace("hci", ""))
+        if not re.fullmatch(r"hci\d+", hci):
+            continue
+        idx = int(hci[3:])
         real = Path(hci_path).resolve()
         vid = pid = product = usb_dev = ""
         bus = "serial"
@@ -234,8 +237,68 @@ def _format_gatt_value(raw: bytes) -> dict[str, Any]:
     return out
 
 
+def _make_bleak_client(mac_or_dev: Any, adapter: str | None, timeout: float = 10.0) -> BleakClient:
+    if not adapter:
+        return BleakClient(mac_or_dev, timeout=timeout)
+    try:
+        return BleakClient(mac_or_dev, timeout=timeout, bluez={"adapter": adapter})
+    except TypeError:
+        return BleakClient(mac_or_dev, adapter=adapter, timeout=timeout)
+
+
+def _rgb_to_cie_xy_u16(r: int, g: int, b: int) -> tuple[int, int]:
+    """Convert 8-bit sRGB (0..255) to Zigbee/FancyLink CIE 1931 XY uint16 (0..65279)."""
+    def lin(c: float) -> float:
+        return ((c + 0.055) / 1.055) ** 2.4 if c > 0.04045 else c / 12.92
+
+    rl, gl, bl = lin(max(0, min(255, r)) / 255.0), lin(max(0, min(255, g)) / 255.0), lin(max(0, min(255, b)) / 255.0)
+    X = rl * 0.664511 + gl * 0.154324 + bl * 0.162028
+    Y = rl * 0.283881 + gl * 0.668433 + bl * 0.047685
+    Z = rl * 0.000088 + gl * 0.072310 + bl * 0.986039
+    s = X + Y + Z
+    if s <= 1e-6:
+        return (20480, 21560)
+    x = max(0.0, min(0.996, X / s))
+    y = max(0.0, min(0.996, Y / s))
+    return (min(65279, round(x * 65535)), min(65279, round(y * 65535)))
+
+
+def _fancylink_power(on: bool, ctrl: int = 0x03) -> bytes:
+    return bytes([ctrl, 0x06, 0x00, 0x01 if on else 0x00])
+
+
+def _fancylink_brightness(pct: int, trans: int = 4, ctrl: int = 0x03) -> bytes:
+    lvl = max(1, min(254, round(max(1, min(100, pct)) * 254 / 100)))
+    return bytes([ctrl, 0x08, 0x00, 0x00, lvl]) + max(0, min(65535, int(trans))).to_bytes(2, "little")
+
+
+def _fancylink_color_xy(x_u16: int, y_u16: int, trans: int = 4, ctrl: int = 0x03) -> bytes:
+    return (
+        bytes([ctrl, 0x00, 0x03, 0x07])
+        + max(0, min(65279, int(x_u16))).to_bytes(2, "little")
+        + max(0, min(65279, int(y_u16))).to_bytes(2, "little")
+        + max(0, min(65535, int(trans))).to_bytes(2, "little")
+    )
+
+
+def _fancylink_temp(kelvin: int, trans: int = 4, ctrl: int = 0x03) -> bytes:
+    k = max(2000, min(6500, int(kelvin)))
+    return bytes([ctrl, 0x00, 0x03, 0x0A]) + k.to_bytes(2, "little") + max(0, min(65535, int(trans))).to_bytes(2, "little")
+
+
+# Vibrant Christmas palette in CIE 1931 XY (0..65279) tuned for FancyLink/Bweetech RGB LED sticks
+XMAS_PALETTE_XY: list[tuple[str, int, int]] = [
+    ("Christmas Red",   44236, 20644),  # x=0.675, y=0.315
+    ("Emerald Green",   11272, 46202),  # x=0.172, y=0.705
+    ("Warm Gold",       34078, 28508),  # x=0.520, y=0.435
+    ("Candy Cane Red",  42598, 19005),  # x=0.650, y=0.290
+    ("Pine Green",      12124, 44564),  # x=0.185, y=0.680
+    ("Snow Frost",      18678, 19988),  # x=0.285, y=0.305
+]
+
+
 class BLECoordinator:
-    """Shares a single asyncio loop between continuous BLE scanning and on-demand GATT operations."""
+    """Shares a single asyncio loop between continuous BLE scanning, on-demand GATT ops, and persistent light effects."""
 
     def __init__(self, store: "RadarStore"):
         self.store = store
@@ -244,6 +307,199 @@ class BLECoordinator:
         self._pause_req: asyncio.Event | None = None
         self._scan_paused: asyncio.Event | None = None
         self._resume_ok: asyncio.Event | None = None
+        self._effect_tasks: dict[str, asyncio.Task] = {}
+        self.active_effects: dict[str, dict[str, Any]] = {}
+
+    def refresh_ble_adapter(self) -> str | None:
+        """Re-discover USB Bluetooth adapters if the kernel reset/renumbered hciX."""
+        try:
+            adapters, ble_ad, classic_ad = assign_and_power_adapters()
+            self.store.adapters = adapters
+            self.store.ble_hci = ble_ad["hci"] if ble_ad else None
+            self.store.classic_hci = classic_ad["hci"] if classic_ad else None
+            self.store.classic_idx = classic_ad["index"] if classic_ad else None
+            log.info("Refreshed adapters: BLE=%s Classic=%s", self.store.ble_hci, self.store.classic_hci)
+            return self.store.ble_hci
+        except Exception as e:
+            log.warning("Adapter refresh failed: %s", e)
+            return self.store.ble_hci
+
+    def _save_effects_state(self) -> None:
+        try:
+            DATA_DIR.mkdir(parents=True, exist_ok=True)
+            persisted = {
+                mac: {
+                    "effect": info.get("effect"),
+                    "interval": info.get("interval", 2.5),
+                    "transition": info.get("transition", 10),
+                    "phase": info.get("phase", 0),
+                }
+                for mac, info in self.active_effects.items()
+            }
+            EFFECTS_PATH.write_text(json.dumps(persisted, indent=2))
+        except Exception as e:
+            log.warning("Could not persist effects state: %s", e)
+
+    def _load_and_resume_effects(self) -> None:
+        if not EFFECTS_PATH.is_file():
+            return
+        try:
+            saved = json.loads(EFFECTS_PATH.read_text())
+            for mac, cfg in saved.items():
+                if cfg.get("effect") == "xmas":
+                    log.info("Auto-resuming persisted Xmas color cycle on %s", mac)
+                    self._start_xmas_on_loop(
+                        mac,
+                        interval=float(cfg.get("interval", 2.5)),
+                        transition=int(cfg.get("transition", 10)),
+                        phase=int(cfg.get("phase", 0)),
+                        persist=False,
+                    )
+        except Exception as e:
+            log.warning("Could not resume saved effects: %s", e)
+
+    async def _pause_scan_briefly(self) -> None:
+        assert self._pause_req is not None and self._scan_paused is not None and self._resume_ok is not None
+        self._resume_ok.clear()
+        self._pause_req.set()
+        try:
+            await asyncio.wait_for(self._scan_paused.wait(), timeout=5.0)
+        except asyncio.TimeoutError:
+            pass
+        await asyncio.sleep(0.35)
+
+    def _resume_scan(self) -> None:
+        assert self._pause_req is not None and self._resume_ok is not None
+        self._pause_req.clear()
+        self._resume_ok.set()
+
+    async def _xmas_cycle_loop(self, mac: str, interval: float = 2.5, transition: int = 10, phase: int = 0) -> None:
+        mac = mac.upper()
+        idx = phase % len(XMAS_PALETTE_XY)
+        attempt = 0
+        while True:
+            client: BleakClient | None = None
+            try:
+                # If not seen recently after initial probe, wait passively while BleakScanner runs
+                if attempt > 0:
+                    dev_rec = self.store.devices.get(mac)
+                    age = (time.time() - dev_rec["last_seen"]) if dev_rec else 99999.0
+                    if age > 120.0:
+                        if mac in self.active_effects:
+                            self.active_effects[mac]["connected"] = False
+                            self.active_effects[mac]["current_color"] = "Waiting for device in range..."
+                        await asyncio.sleep(5.0)
+                        continue
+
+                attempt += 1
+                assert self._op_lock is not None
+                async with self._op_lock:
+                    await self._pause_scan_briefly()
+                    try:
+                        hci = self.store.ble_hci or self.refresh_ble_adapter()
+                        if not hci:
+                            raise RuntimeError("No BLE adapter available")
+                        try:
+                            dev = await BleakScanner.find_device_by_address(mac, timeout=6.0, bluez={"adapter": hci})
+                        except TypeError:
+                            dev = await BleakScanner.find_device_by_address(mac, timeout=6.0, adapter=hci)
+                        if dev is None:
+                            raise RuntimeError(f"Not advertising in BLE range ({mac})")
+                        client = _make_bleak_client(dev, hci, timeout=12.0)
+                        await client.connect()
+                        # Power ON + 100% brightness at start of connection
+                        await client.write_gatt_char(SILABS_LIGHT_STATE_UUID, _fancylink_power(True), response=True)
+                        await asyncio.sleep(0.15)
+                        await client.write_gatt_char(SILABS_LIGHT_STATE_UUID, _fancylink_brightness(100, trans=4), response=True)
+                        await asyncio.sleep(0.15)
+                        log.info("Xmas cycle connected to %s on %s", mac, hci)
+                    finally:
+                        self._resume_scan()
+
+                if mac in self.active_effects:
+                    self.active_effects[mac]["connected"] = True
+                    self.active_effects[mac]["last_error"] = ""
+
+                while client and client.is_connected:
+                    cname, cx, cy = XMAS_PALETTE_XY[idx % len(XMAS_PALETTE_XY)]
+                    pkt = _fancylink_color_xy(cx, cy, trans=transition)
+                    await client.write_gatt_char(SILABS_LIGHT_STATE_UUID, pkt, response=True)
+                    if mac in self.active_effects:
+                        self.active_effects[mac]["current_color"] = cname
+                        self.active_effects[mac]["steps"] = self.active_effects[mac].get("steps", 0) + 1
+                        self.active_effects[mac]["last_step_ts"] = time.time()
+                    idx = (idx + 1) % len(XMAS_PALETTE_XY)
+                    await asyncio.sleep(max(0.6, interval))
+
+            except asyncio.CancelledError:
+                log.info("Xmas cycle cancelled for %s", mac)
+                raise
+            except Exception as e:
+                err_s = repr(e) if not str(e) else str(e)
+                log.warning("Xmas cycle error on %s (%s); retrying", mac, err_s)
+                if mac in self.active_effects:
+                    self.active_effects[mac]["connected"] = False
+                    self.active_effects[mac]["last_error"] = err_s
+                if "adapter '" in err_s.lower() or "notready" in err_s.lower():
+                    self.refresh_ble_adapter()
+                await asyncio.sleep(10.0 if "not advertising" in err_s.lower() else 4.0)
+            finally:
+                if client is not None:
+                    try:
+                        if client.is_connected:
+                            await client.disconnect()
+                    except Exception:
+                        pass
+                if mac in self.active_effects:
+                    self.active_effects[mac]["connected"] = False
+
+    def _start_xmas_on_loop(self, mac: str, interval: float = 2.5, transition: int = 10, phase: int = 0, persist: bool = True) -> dict[str, Any]:
+        assert self.loop is not None
+        mac = mac.upper()
+        old = self._effect_tasks.pop(mac, None)
+        if old and not old.done():
+            old.cancel()
+        self.active_effects[mac] = {
+            "effect": "xmas",
+            "mac": mac,
+            "interval": interval,
+            "transition": transition,
+            "phase": phase,
+            "connected": False,
+            "current_color": "Starting...",
+            "steps": 0,
+            "started_ts": time.time(),
+            "last_error": "",
+        }
+        task = self.loop.create_task(self._xmas_cycle_loop(mac, interval=interval, transition=transition, phase=phase))
+        self._effect_tasks[mac] = task
+        if persist:
+            self._save_effects_state()
+        return {"ok": True, "action": "silabs_light_xmas_start", "effect": self.active_effects[mac]}
+
+    def start_xmas(self, mac: str, interval: float = 2.5, transition: int = 10, phase: int = 0) -> dict[str, Any]:
+        if not self.loop:
+            return {"ok": False, "error": "BLE coordinator not initialized"}
+        async def _go():
+            return self._start_xmas_on_loop(mac, interval=interval, transition=transition, phase=phase, persist=True)
+        return asyncio.run_coroutine_threadsafe(_go(), self.loop).result(timeout=10.0)
+
+    def stop_effect(self, mac: str) -> dict[str, Any]:
+        mac = mac.upper()
+        if not self.loop:
+            return {"ok": False, "error": "BLE coordinator not initialized"}
+        async def _stop():
+            task = self._effect_tasks.pop(mac, None)
+            self.active_effects.pop(mac, None)
+            self._save_effects_state()
+            if task and not task.done():
+                task.cancel()
+                try:
+                    await asyncio.wait_for(asyncio.shield(task), timeout=3.0)
+                except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
+                    pass
+            return {"ok": True, "action": "silabs_light_xmas_stop", "mac": mac}
+        return asyncio.run_coroutine_threadsafe(_stop(), self.loop).result(timeout=10.0)
 
     async def run_scanner_forever(self) -> None:
         self.loop = asyncio.get_running_loop()
@@ -252,6 +508,7 @@ class BLECoordinator:
         self._scan_paused = asyncio.Event()
         self._resume_ok = asyncio.Event()
         self._resume_ok.set()
+        self._load_and_resume_effects()
 
         if not self.store.ble_hci:
             log.error("No BLE adapter available!")
@@ -293,16 +550,20 @@ class BLECoordinator:
             self._scan_paused.clear()
             scanner = None
             try:
+                hci = self.store.ble_hci or self.refresh_ble_adapter()
+                if not hci:
+                    await asyncio.sleep(5)
+                    continue
                 try:
                     scanner = BleakScanner(
                         detection_callback=callback,
                         scanning_mode="active",
-                        bluez={"adapter": self.store.ble_hci},
+                        bluez={"adapter": hci},
                     )
                 except TypeError:
                     scanner = BleakScanner(
                         detection_callback=callback,
-                        adapter=self.store.ble_hci,
+                        adapter=hci,
                         scanning_mode="active",
                     )
                 await scanner.start()
@@ -313,7 +574,10 @@ class BLECoordinator:
                     await asyncio.sleep(0.25)
                     elapsed += 0.25
             except Exception as e:
-                log.warning("BLE scanner on %s restarted after error: %s", self.store.ble_hci, e)
+                err_s = str(e)
+                log.warning("BLE scanner on %s restarted after error: %s", self.store.ble_hci, err_s)
+                if "not found" in err_s.lower() or "notready" in err_s.lower():
+                    self.refresh_ble_adapter()
                 await asyncio.sleep(3)
             finally:
                 if scanner is not None:
@@ -333,18 +597,11 @@ class BLECoordinator:
         async def _wrapped():
             assert self._op_lock is not None
             async with self._op_lock:
-                self._resume_ok.clear()
-                self._pause_req.set()
-                try:
-                    await asyncio.wait_for(self._scan_paused.wait(), timeout=5.0)
-                except asyncio.TimeoutError:
-                    pass
-                await asyncio.sleep(0.35)
+                await self._pause_scan_briefly()
                 try:
                     return await coro
                 finally:
-                    self._pause_req.clear()
-                    self._resume_ok.set()
+                    self._resume_scan()
 
         fut = asyncio.run_coroutine_threadsafe(_wrapped(), self.loop)
         return fut.result(timeout=timeout)
@@ -809,7 +1066,7 @@ async def _gatt_probe_async(mac: str, adapter: str, timeout: float = 10.0) -> di
     gatt_res: dict[str, Any] = {"services": []}
     writable_count = 0
     detected_profile = ""
-    async with BleakClient(mac, adapter=adapter, timeout=timeout) as client:
+    async with _make_bleak_client(mac, adapter, timeout=timeout) as client:
         for svc in client.services:
             su = svc.uuid.lower()
             if su == SILABS_LIGHT_SVC_UUID:
@@ -979,13 +1236,29 @@ def _govee_packet(cmd: int, payload: bytes) -> bytes:
 
 
 def execute_device_command(store: RadarStore, coord: BLECoordinator, mac: str, action: str, params: dict[str, Any]) -> dict[str, Any]:
-    """Send high-level BLE GATT commands to open-protocol controllable devices."""
+    """Send high-level BLE GATT commands (or start/stop persistent light effects) on open-protocol devices."""
     mac = mac.upper()
+    if not store.ble_hci:
+        coord.refresh_ble_adapter()
     if not store.ble_hci:
         return {"ok": False, "error": "No BLE adapter available"}
 
+    if action == "silabs_light_xmas_start":
+        interval = max(0.8, min(30.0, float(params.get("interval", 2.5))))
+        transition = max(0, min(50, int(params.get("transition", 10))))
+        phase = int(params.get("phase", 0))
+        return coord.start_xmas(mac, interval=interval, transition=transition, phase=phase)
+
+    if action == "silabs_light_xmas_stop":
+        return coord.stop_effect(mac)
+
+    # Stop any active persistent effect before executing a manual light command on the same MAC
+    if mac in coord.active_effects and action.startswith("silabs_light_"):
+        coord.stop_effect(mac)
+
     async def _run() -> dict[str, Any]:
-        async with BleakClient(mac, adapter=store.ble_hci, timeout=10.0) as client:
+        hci = store.ble_hci or coord.refresh_ble_adapter()
+        async with _make_bleak_client(mac, hci, timeout=10.0) as client:
             if action in ("switchbot_press", "switchbot_on", "switchbot_off"):
                 cmd_map = {
                     "switchbot_press": bytes([0x57, 0x01, 0x00]),
@@ -1012,23 +1285,41 @@ def execute_device_command(store: RadarStore, coord: BLECoordinator, mac: str, a
                 await client.write_gatt_char(GOVEE_WRITE_UUID, pkt, response=False)
                 return {"ok": True, "action": action, "uuid": GOVEE_WRITE_UUID, "sent_hex": pkt.hex()}
 
-            if action in ("silabs_light_on", "silabs_light_off", "silabs_light_read"):
+            if action in (
+                "silabs_light_on",
+                "silabs_light_off",
+                "silabs_light_read",
+                "silabs_light_brightness",
+                "silabs_light_color",
+                "silabs_light_temp",
+            ):
                 target_uuid = SILABS_LIGHT_STATE_UUID
-                # Auto-verify char UUID under Silabs DMP light service
                 for svc in client.services:
                     if svc.uuid.lower() == SILABS_LIGHT_SVC_UUID:
                         for ch in svc.characteristics:
                             if ch.uuid.lower() == SILABS_LIGHT_STATE_UUID:
                                 target_uuid = ch.uuid
                                 break
-                            if "write" in ch.properties or "write-without-response" in ch.properties:
-                                target_uuid = ch.uuid
                 if action == "silabs_light_read":
                     raw = bytes(await client.read_gatt_char(target_uuid))
                     return {"ok": True, "action": action, "uuid": target_uuid, "value": _format_gatt_value(raw)}
-                val = bytes([0x01]) if action == "silabs_light_on" else bytes([0x00])
-                await client.write_gatt_char(target_uuid, val, response=True)
-                return {"ok": True, "action": action, "uuid": target_uuid, "sent_hex": val.hex()}
+                if action == "silabs_light_on":
+                    pkt = _fancylink_power(True)
+                elif action == "silabs_light_off":
+                    pkt = _fancylink_power(False)
+                elif action == "silabs_light_brightness":
+                    pct = int(params.get("brightness", 100))
+                    pkt = _fancylink_brightness(pct, trans=int(params.get("transition", 4)))
+                elif action == "silabs_light_temp":
+                    kelvin = int(params.get("kelvin", 3000))
+                    pkt = _fancylink_temp(kelvin, trans=int(params.get("transition", 4)))
+                else:
+                    hex_col = str(params.get("color", "#ff0000")).lstrip("#")
+                    r, g, b = int(hex_col[0:2], 16), int(hex_col[2:4], 16), int(hex_col[4:6], 16)
+                    xu, yu = _rgb_to_cie_xy_u16(r, g, b)
+                    pkt = _fancylink_color_xy(xu, yu, trans=int(params.get("transition", 4)))
+                await client.write_gatt_char(target_uuid, pkt, response=True)
+                return {"ok": True, "action": action, "uuid": target_uuid, "sent_hex": pkt.hex()}
 
             if action in ("alert_high", "alert_mild", "alert_off"):
                 lvl = {"alert_off": 0, "alert_mild": 1, "alert_high": 2}[action]
@@ -1050,7 +1341,7 @@ def gatt_read_char(store: RadarStore, coord: BLECoordinator, mac: str, uuid: str
         return {"ok": False, "error": "No BLE adapter available"}
 
     async def _run() -> dict[str, Any]:
-        async with BleakClient(mac, adapter=store.ble_hci, timeout=10.0) as client:
+        async with _make_bleak_client(mac, store.ble_hci, timeout=10.0) as client:
             raw = bytes(await client.read_gatt_char(uuid))
             return {"ok": True, "mac": mac, "uuid": uuid, "value": _format_gatt_value(raw)}
 
@@ -1073,7 +1364,7 @@ def gatt_write_char(store: RadarStore, coord: BLECoordinator, mac: str, uuid: st
         return {"ok": False, "error": f"Invalid hex: {e}"}
 
     async def _run() -> dict[str, Any]:
-        async with BleakClient(mac, adapter=store.ble_hci, timeout=10.0) as client:
+        async with _make_bleak_client(mac, store.ble_hci, timeout=10.0) as client:
             await client.write_gatt_char(uuid, data, response=response)
             return {"ok": True, "mac": mac, "uuid": uuid, "sent_hex": data.hex(), "response": response}
 
@@ -1107,7 +1398,9 @@ def make_handler(store: RadarStore, coord: BLECoordinator):
                 self._send(200, index_bytes, "text/html; charset=utf-8")
                 return
             if path == "/api/stats":
-                self._send_json(store.get_stats())
+                st = store.get_stats()
+                st["active_effects"] = coord.active_effects
+                self._send_json(st)
                 return
             if path == "/api/devices":
                 active_only = qs.get("active", ["0"])[0] == "1"
@@ -1116,7 +1409,11 @@ def make_handler(store: RadarStore, coord: BLECoordinator):
                 category = qs.get("category", [None])[0]
                 transport = qs.get("transport", [None])[0]
                 limit = int(qs.get("limit", ["500"])[0])
-                self._send_json(store.list_devices(active_only, category, transport, hide_rpa, controllable_only, limit))
+                devs = store.list_devices(active_only, category, transport, hide_rpa, controllable_only, limit)
+                for d in devs:
+                    if d["mac"] in coord.active_effects:
+                        d["active_effect"] = coord.active_effects[d["mac"]]
+                self._send_json(devs)
                 return
             if path.startswith("/api/device/"):
                 mac = urllib.parse.unquote(path[len("/api/device/"):]).strip("/")
@@ -1124,6 +1421,8 @@ def make_handler(store: RadarStore, coord: BLECoordinator):
                 if not detail:
                     self._send_json({"error": "not found"}, 404)
                 else:
+                    if detail["device"]["mac"] in coord.active_effects:
+                        detail["device"]["active_effect"] = coord.active_effects[detail["device"]["mac"]]
                     self._send_json(detail)
                 return
             if path == "/api/export.csv":

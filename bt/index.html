@@ -441,10 +441,33 @@ function renderQuickControls(d) {
       <button class="btn-secondary" onclick="sendCmd('${mac}','govee_brightness',{brightness:document.getElementById('goveeBri').value})">Brightness</button>
     `;
   } else if (p === 'silabs_light') {
+    const eff = d.active_effect;
+    const xmasBanner = eff && eff.effect === 'xmas'
+      ? `<div class="cmd-out" style="color:#86efac;margin-bottom:8px">🎄 Xmas Color Cycle ACTIVE · ${esc(eff.current_color || 'Starting...')} · steps: ${eff.steps || 0} ${eff.connected ? '(connected)' : '(connecting...)'}</div>`
+      : '';
     btns = `
-      <button class="btn-emerald" onclick="sendCmd('${mac}','silabs_light_on')">Light On</button>
-      <button class="btn-secondary" onclick="sendCmd('${mac}','silabs_light_off')">Light Off</button>
-      <button class="btn-primary" onclick="sendCmd('${mac}','silabs_light_read')">Read State</button>
+      ${xmasBanner}
+      <div class="form-row" style="margin-bottom:8px">
+        <button class="btn-emerald" onclick="sendCmd('${mac}','silabs_light_on')">Light On</button>
+        <button class="btn-secondary" onclick="sendCmd('${mac}','silabs_light_off')">Light Off</button>
+        <button class="btn-secondary" onclick="sendCmd('${mac}','silabs_light_read')">Read State</button>
+        ${eff && eff.effect === 'xmas'
+          ? `<button class="btn-secondary" style="border-color:#ef4444;color:#fca5a5" onclick="sendCmd('${mac}','silabs_light_xmas_stop')">⏹ Stop Xmas</button>`
+          : `<button class="btn-emerald" onclick="sendCmd('${mac}','silabs_light_xmas_start',{interval:2.5,transition:10})">🎄 Start Xmas Cycle</button>`}
+      </div>
+      <div class="form-row">
+        <input type="color" id="flColor" value="#ff0800" style="height:32px;width:44px;background:none;border:1px solid var(--border);border-radius:6px;cursor:pointer"/>
+        <button class="btn-primary" onclick="sendCmd('${mac}','silabs_light_color',{color:document.getElementById('flColor').value})">Set Color</button>
+        <input type="range" id="flBri" min="1" max="100" value="100" style="width:90px"/>
+        <button class="btn-secondary" onclick="sendCmd('${mac}','silabs_light_brightness',{brightness:document.getElementById('flBri').value})">Brightness</button>
+      </div>
+    `;
+    return `
+      <div class="sec">
+        <h3>⚡ Quick Device Controls (${esc(ctrlLabel(d))})</h3>
+        ${btns}
+        <div id="cmdOut"></div>
+      </div>
     `;
   } else if (p === 'immediate_alert') {
     btns = `
@@ -647,6 +670,10 @@ async function sendCmd(mac, action, extra = {}) {
       body: JSON.stringify({action, ...extra})
     })).json();
     out.innerHTML = `<div class="cmd-out" style="color:${res.ok ? '#86efac' : '#fca5a5'}">${esc(JSON.stringify(res, null, 2))}</div>`;
+    if (action === 'silabs_light_xmas_start' || action === 'silabs_light_xmas_stop') {
+      await refresh();
+      openDrawer(mac);
+    }
   } catch (e) {
     out.innerHTML = `<div class="cmd-out" style="color:#fca5a5">Error: ${esc(e)}</div>`;
   }
