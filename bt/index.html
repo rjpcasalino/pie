@@ -1,0 +1,495 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>BT Radar · bt.home.arpa</title>
+<style>
+  :root {
+    --bg: #0b1020;
+    --panel: #12192e;
+    --panel2: #18223d;
+    --border: #253358;
+    --text: #e6edf7;
+    --muted: #8b9bb8;
+    --accent: #38bdf8;
+    --green: #22c55e;
+    --amber: #f59e0b;
+    --red: #ef4444;
+    --purple: #a78bfa;
+    --cyan: #06b6d4;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    background: var(--bg); color: var(--text); font-size: 14px; line-height: 1.45;
+  }
+  header {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 14px 20px; background: var(--panel); border-bottom: 1px solid var(--border);
+    position: sticky; top: 0; z-index: 10;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; letter-spacing: 0.3px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--green); box-shadow: 0 0 10px var(--green); animation: pulse 2s infinite; }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.4; } }
+  .adapters { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chip {
+    background: var(--panel2); border: 1px solid var(--border); border-radius: 999px;
+    padding: 4px 10px; font-size: 12px; color: var(--muted); display: inline-flex; align-items: center; gap: 6px;
+  }
+  .chip b { color: var(--text); }
+  .chip.ok { border-color: rgba(34,197,94,0.45); }
+  .chip.warn { border-color: rgba(245,158,11,0.5); color: var(--amber); }
+
+  main { max-width: 1440px; margin: 0 auto; padding: 16px 20px 60px; }
+
+  .stats {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 16px;
+  }
+  .card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px;
+  }
+  .card .k { font-size: 11px; text-transform: uppercase; letter-spacing: 0.7px; color: var(--muted); }
+  .card .v { font-size: 24px; font-weight: 700; margin-top: 2px; }
+  .card.tracker .v { color: var(--red); }
+  .card.active .v { color: var(--green); }
+  .card.classic .v { color: var(--purple); }
+  .card.sensor .v { color: var(--cyan); }
+
+  .toolbar {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+    margin-bottom: 12px;
+  }
+  .tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+  .tab {
+    background: var(--panel); border: 1px solid var(--border); color: var(--muted);
+    padding: 6px 12px; border-radius: 8px; cursor: pointer; font-size: 13px; font-weight: 500;
+  }
+  .tab.active { background: var(--accent); color: #061326; border-color: var(--accent); font-weight: 700; }
+  .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  input[type="search"], select, button.btn {
+    background: var(--panel); border: 1px solid var(--border); color: var(--text);
+    padding: 6px 10px; border-radius: 8px; font-size: 13px;
+  }
+  input[type="search"] { width: 220px; }
+  label.toggle { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12.5px; cursor: pointer; }
+  button.btn { cursor: pointer; }
+  button.btn:hover { border-color: var(--accent); color: var(--accent); }
+
+  .table-wrap {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px; overflow-x: auto;
+  }
+  table { width: 100%; border-collapse: collapse; min-width: 900px; }
+  th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid rgba(37,51,88,0.6); vertical-align: middle; }
+  th { font-size: 11px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted); background: var(--panel2); cursor: pointer; user-select: none; }
+  tr.row:hover { background: rgba(56,189,248,0.07); cursor: pointer; }
+  tr.stale { opacity: 0.62; }
+
+  .rssi-box { display: flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
+  .bar-bg { width: 46px; height: 7px; background: #1e293b; border-radius: 4px; overflow: hidden; }
+  .bar-fg { height: 100%; border-radius: 4px; }
+  .badge {
+    display: inline-block; padding: 2px 7px; border-radius: 6px; font-size: 11px; font-weight: 600;
+    border: 1px solid transparent; white-space: nowrap;
+  }
+  .b-ble { background: rgba(56,189,248,0.14); color: var(--accent); border-color: rgba(56,189,248,0.3); }
+  .b-classic { background: rgba(167,139,250,0.16); color: var(--purple); border-color: rgba(167,139,250,0.35); }
+  .b-dual { background: rgba(34,197,94,0.16); color: var(--green); border-color: rgba(34,197,94,0.35); }
+  .b-tracker { background: rgba(239,68,68,0.18); color: #fca5a5; border-color: rgba(239,68,68,0.45); }
+  .b-sensor { background: rgba(6,182,212,0.16); color: #67e8f9; border-color: rgba(6,182,212,0.35); }
+  .b-cat { background: var(--panel2); color: var(--muted); border-color: var(--border); }
+  .b-rpa { background: rgba(245,158,11,0.12); color: #fcd34d; border-color: rgba(245,158,11,0.3); }
+  .b-pub { background: rgba(34,197,94,0.12); color: #86efac; border-color: rgba(34,197,94,0.28); }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
+  .sub { font-size: 12px; color: var(--muted); }
+  .name-main { font-weight: 600; color: var(--text); }
+  .pin { color: var(--amber); margin-right: 4px; }
+
+  .drawer-backdrop {
+    position: fixed; inset: 0; background: rgba(5,8,18,0.68); display: none; justify-content: flex-end; z-index: 50;
+  }
+  .drawer-backdrop.open { display: flex; }
+  .drawer {
+    width: min(520px, 96vw); background: var(--panel); border-left: 1px solid var(--border);
+    height: 100%; overflow-y: auto; padding: 18px 20px;
+  }
+  .drawer h2 { margin: 0 0 4px; font-size: 18px; }
+  .drawer .sec { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border); }
+  .drawer .sec h3 { margin: 0 0 8px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.7px; color: var(--muted); }
+  .kv { display: grid; grid-template-columns: 130px 1fr; gap: 6px 10px; font-size: 13px; }
+  .kv .k { color: var(--muted); }
+  pre.json {
+    background: #080d1a; border: 1px solid var(--border); border-radius: 8px; padding: 10px;
+    font-size: 11.5px; overflow-x: auto; color: #cbd5e1; max-height: 280px;
+  }
+  .form-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .form-row input[type="text"] {
+    flex: 1; min-width: 180px; background: var(--panel2); border: 1px solid var(--border);
+    color: var(--text); padding: 7px 10px; border-radius: 8px;
+  }
+  .btn-primary {
+    background: var(--accent); color: #061326; border: none; padding: 7px 12px; border-radius: 8px;
+    font-weight: 700; cursor: pointer;
+  }
+  .btn-secondary {
+    background: var(--panel2); color: var(--text); border: 1px solid var(--border); padding: 7px 12px;
+    border-radius: 8px; cursor: pointer;
+  }
+  .btn-secondary:hover { border-color: var(--accent); }
+  svg.spark { width: 100%; height: 92px; background: #080d1a; border: 1px solid var(--border); border-radius: 8px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><span class="dot"></span> BT RADAR <span class="sub" style="font-weight:400">bt.home.arpa</span></div>
+  <div class="adapters" id="adapters"></div>
+</header>
+
+<main>
+  <section class="stats" id="stats"></section>
+
+  <section class="toolbar">
+    <div class="tabs" id="tabs">
+      <button class="tab active" data-filter="active">Active (&lt;2m)</button>
+      <button class="tab" data-filter="all">All (24h+)</button>
+      <button class="tab" data-filter="named">Named &amp; Labeled</button>
+      <button class="tab" data-filter="Tracker">Trackers / AirTags</button>
+      <button class="tab" data-filter="Classic">Classic BR/EDR</button>
+      <button class="tab" data-filter="Audio">Audio &amp; Media</button>
+      <button class="tab" data-filter="Sensor">Sensors</button>
+      <button class="tab" data-filter="Apple">Apple</button>
+    </div>
+    <div class="controls">
+      <label class="toggle"><input type="checkbox" id="hideRpa" /> Hide unnamed rotating RPAs</label>
+      <input type="search" id="search" placeholder="Search MAC, name, vendor..." />
+      <select id="sortBy">
+        <option value="rssi">Sort: Strongest RSSI</option>
+        <option value="last_seen">Sort: Recently Seen</option>
+        <option value="sightings">Sort: Most Sightings</option>
+        <option value="name">Sort: Name</option>
+      </select>
+      <button class="btn" onclick="window.location='/api/export.csv'">CSV</button>
+      <button class="btn" onclick="window.open('/api/devices','_blank')">JSON</button>
+    </div>
+  </section>
+
+  <section class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Signal / Proximity</th>
+          <th>Device</th>
+          <th>MAC &amp; Addr Type</th>
+          <th>Transport</th>
+          <th>Category</th>
+          <th>Decoded Details / Sensors</th>
+          <th>Sightings</th>
+          <th>Last Seen</th>
+        </tr>
+      </thead>
+      <tbody id="tbody"></tbody>
+    </table>
+  </section>
+</main>
+
+<div class="drawer-backdrop" id="backdrop" onclick="if(event.target===this)closeDrawer()">
+  <div class="drawer" id="drawer"></div>
+</div>
+
+<script>
+let currentFilter = 'active';
+let devices = [];
+let selectedMac = null;
+
+function fmtAge(ts) {
+  const d = Math.max(0, Math.floor(Date.now()/1000 - ts));
+  if (d < 60) return d + 's ago';
+  if (d < 3600) return Math.floor(d/60) + 'm ago';
+  if (d < 86400) return Math.floor(d/3600) + 'h ago';
+  return Math.floor(d/86400) + 'd ago';
+}
+function fmtTime(ts) {
+  return new Date(ts * 1000).toLocaleString();
+}
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function rssiColor(r) {
+  if (r == null) return '#64748b';
+  if (r >= -55) return '#22c55e';
+  if (r >= -70) return '#38bdf8';
+  if (r >= -84) return '#f59e0b';
+  return '#ef4444';
+}
+function rssiPct(r) {
+  if (r == null) return 0;
+  return Math.max(5, Math.min(100, Math.round((r + 100) * 1.65)));
+}
+function summarizeDetails(d) {
+  const det = d.details || {};
+  const parts = [];
+  if (d.device_type) parts.push(d.device_type);
+  if (det.sensor) {
+    const s = det.sensor;
+    if (s.temp_f !== undefined) parts.push(`${s.temp_f}°F (${s.temp_c}°C)`);
+    if (s.humidity_pct !== undefined) parts.push(`${s.humidity_pct}% RH`);
+    if (s.pressure_hpa !== undefined) parts.push(`${s.pressure_hpa} hPa`);
+    if (s.battery_pct !== undefined) parts.push(`Bat ${s.battery_pct}%`);
+  }
+  if (det.battery) {
+    const b = det.battery;
+    const bp = [];
+    if (b.left_pct !== undefined) bp.push(`L:${b.left_pct}%`);
+    if (b.right_pct !== undefined) bp.push(`R:${b.right_pct}%`);
+    if (b.case_pct !== undefined) bp.push(`Case:${b.case_pct}%`);
+    if (bp.length) parts.push(bp.join(' '));
+  }
+  if (det.tracker_state) parts.push(det.tracker_state);
+  if (det.activity) parts.push(det.activity);
+  if (det.cod && det.cod.description) parts.push(det.cod.description);
+  if (det.ibeacon) parts.push(`Major:${det.ibeacon.major} Minor:${det.ibeacon.minor}`);
+  if (!parts.length && det.services && det.services.length) parts.push(det.services.slice(0,3).join(', '));
+  return parts.join(' · ');
+}
+
+function renderStats(st) {
+  const ad = document.getElementById('adapters');
+  ad.innerHTML = (st.adapters || []).map(a => `
+    <span class="chip ${a.up ? 'ok' : 'warn'}">
+      <b>${esc(a.hci)}</b> ${esc(a.role)} · ${esc(a.chip)} (${esc(a.bt_ver)})
+    </span>
+  `).join('');
+
+  document.getElementById('stats').innerHTML = `
+    <div class="card active"><div class="k">Active Now (&lt;2m)</div><div class="v">${st.active_2m}</div></div>
+    <div class="card"><div class="k">Seen Last 24h</div><div class="v">${st.total_24h}</div></div>
+    <div class="card tracker"><div class="k">Trackers / AirTags</div><div class="v">${st.trackers_24h}</div></div>
+    <div class="card classic"><div class="k">Classic BR/EDR</div><div class="v">${st.classic_total}</div></div>
+    <div class="card sensor"><div class="k">Sensors</div><div class="v">${st.sensors_total}</div></div>
+    <div class="card"><div class="k">Rotating RPAs (24h)</div><div class="v">${st.rpa_24h}</div></div>
+    <div class="card"><div class="k">BLE / Classic Scans</div><div class="v" style="font-size:18px">${st.ble_packets} / ${st.classic_sweeps}</div></div>
+  `;
+}
+
+function renderTable() {
+  const q = document.getElementById('search').value.trim().toLowerCase();
+  const hideRpa = document.getElementById('hideRpa').checked;
+  const sortBy = document.getElementById('sortBy').value;
+  const now = Date.now()/1000;
+
+  let list = devices.filter(d => {
+    if (d.hidden) return false;
+    if (currentFilter === 'active' && (now - d.last_seen) > 120) return false;
+    if (currentFilter === 'named' && !d.name && !d.label) return false;
+    if (currentFilter === 'Classic' && d.transport !== 'Classic' && d.transport !== 'Dual') return false;
+    if (currentFilter === 'Audio' && d.category !== 'Audio' && d.category !== 'TV/Media') return false;
+    if (['Tracker','Sensor','Apple'].includes(currentFilter) && d.category !== currentFilter) return false;
+    if (hideRpa && d.addr_type === 'Rotating RPA' && !d.name && !d.label && d.category !== 'Tracker') return false;
+    if (q) {
+      const hay = [d.mac, d.name, d.label, d.vendor, d.category, d.device_type, summarizeDetails(d)].join(' ').toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  list.sort((a, b) => {
+    if (a.pinned !== b.pinned) return (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0);
+    if (sortBy === 'rssi') return (b.rssi_last ?? -999) - (a.rssi_last ?? -999);
+    if (sortBy === 'last_seen') return b.last_seen - a.last_seen;
+    if (sortBy === 'sightings') return b.sightings - a.sightings;
+    return (a.label || a.name || a.mac).localeCompare(b.label || b.name || b.mac);
+  });
+
+  const tb = document.getElementById('tbody');
+  if (!list.length) {
+    tb.innerHTML = '<tr><td colspan="8" style="text-align:center;padding:28px;color:var(--muted)">No matching Bluetooth devices in this view.</td></tr>';
+    return;
+  }
+  tb.innerHTML = list.map(d => {
+    const stale = (now - d.last_seen) > 120 ? 'stale' : '';
+    const trClass = d.transport === 'Classic' ? 'b-classic' : (d.transport === 'Dual' ? 'b-dual' : 'b-ble');
+    const catClass = d.category === 'Tracker' ? 'b-tracker' : (d.category === 'Sensor' ? 'b-sensor' : 'b-cat');
+    const addrClass = d.addr_type === 'Public' ? 'b-pub' : (d.addr_type === 'Rotating RPA' ? 'b-rpa' : 'b-cat');
+    const title = d.label || d.name || d.device_type || d.vendor || '(Unnamed Device)';
+    const sub = [d.label && d.name ? d.name : null, d.vendor || null].filter(Boolean).join(' · ');
+    const r = d.rssi_last;
+    return `<tr class="row ${stale}" onclick="openDrawer('${esc(d.mac)}')">
+      <td>
+        <div class="rssi-box">
+          <div class="bar-bg"><div class="bar-fg" style="width:${rssiPct(r)}%;background:${rssiColor(r)}"></div></div>
+          <span class="mono">${r != null ? r + ' dBm' : '--'}</span>
+          <span class="sub">${esc(d.proximity)}</span>
+        </div>
+      </td>
+      <td>
+        <div class="name-main">${d.pinned ? '<span class="pin">★</span>' : ''}${esc(title)}</div>
+        ${sub ? `<div class="sub">${esc(sub)}</div>` : ''}
+      </td>
+      <td>
+        <div class="mono">${esc(d.mac)}</div>
+        <span class="badge ${addrClass}">${esc(d.addr_type)}</span>
+      </td>
+      <td><span class="badge ${trClass}">${esc(d.transport)}</span></td>
+      <td><span class="badge ${catClass}">${esc(d.category)}</span></td>
+      <td>${esc(summarizeDetails(d)) || '<span class="sub">—</span>'}</td>
+      <td class="mono">${d.sightings}</td>
+      <td title="${esc(fmtTime(d.last_seen))}">${fmtAge(d.last_seen)}</td>
+    </tr>`;
+  }).join('');
+}
+
+function buildSparkline(pts) {
+  if (!pts || pts.length < 2) {
+    return '<div class="sub" style="padding:10px">Collecting RSSI history samples...</div>';
+  }
+  const w = 460, h = 92, pad = 10;
+  const minT = pts[0].ts, maxT = Math.max(minT + 1, pts[pts.length - 1].ts);
+  const minR = -100, maxR = -30;
+  const coords = pts.map(p => {
+    const x = pad + ((p.ts - minT) / (maxT - minT)) * (w - pad * 2);
+    const y = h - pad - ((Math.max(minR, Math.min(maxR, p.rssi)) - minR) / (maxR - minR)) * (h - pad * 2);
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  }).join(' ');
+  return `<svg class="spark" viewBox="0 0 ${w} ${h}">
+    <line x1="${pad}" y1="${pad}" x2="${w-pad}" y2="${pad}" stroke="#1e293b" stroke-dasharray="3"/>
+    <line x1="${pad}" y1="${h/2}" x2="${w-pad}" y2="${h/2}" stroke="#1e293b" stroke-dasharray="3"/>
+    <polyline fill="none" stroke="#38bdf8" stroke-width="2" points="${coords}"/>
+    <text x="${pad+2}" y="${pad+10}" fill="#64748b" font-size="10">-30 dBm</text>
+    <text x="${pad+2}" y="${h-pad-2}" fill="#64748b" font-size="10">-100 dBm</text>
+  </svg>`;
+}
+
+async function openDrawer(mac) {
+  selectedMac = mac;
+  document.getElementById('backdrop').classList.add('open');
+  const dr = document.getElementById('drawer');
+  dr.innerHTML = '<div class="sub">Loading device telemetry...</div>';
+  const data = await (await fetch('/api/device/' + encodeURIComponent(mac))).json();
+  const d = data.device;
+  dr.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:start;gap:10px">
+      <div>
+        <h2>${esc(d.label || d.name || d.device_type || d.mac)}</h2>
+        <div class="mono sub">${esc(d.mac)} · ${esc(d.transport)} · ${esc(d.addr_type)}</div>
+      </div>
+      <button class="btn-secondary" onclick="closeDrawer()">✕</button>
+    </div>
+
+    <div class="sec">
+      <h3>Label &amp; Tracking</h3>
+      <div class="form-row">
+        <input type="text" id="lblInput" value="${esc(d.label || '')}" placeholder="Assign friendly name (e.g. Ryan's AirPods)" />
+        <button class="btn-primary" onclick="saveMeta('${esc(d.mac)}')">Save</button>
+        <button class="btn-secondary" onclick="togglePin('${esc(d.mac)}', ${d.pinned ? 'false' : 'true'})">${d.pinned ? 'Unpin' : '★ Pin'}</button>
+        <button class="btn-secondary" onclick="hideDev('${esc(d.mac)}')">Hide</button>
+      </div>
+    </div>
+
+    <div class="sec">
+      <h3>Telemetry</h3>
+      <div class="kv">
+        <div class="k">Vendor</div><div>${esc(d.vendor || 'Unknown')}</div>
+        <div class="k">Category</div><div>${esc(d.category)} ${d.device_type ? '· ' + esc(d.device_type) : ''}</div>
+        <div class="k">RSSI (Last/Min/Max)</div><div class="mono">${d.rssi_last ?? '--'} / ${d.rssi_min ?? '--'} / ${d.rssi_max ?? '--'} dBm (${esc(d.proximity)})</div>
+        <div class="k">Sightings</div><div class="mono">${d.sightings}</div>
+        <div class="k">First Seen</div><div>${esc(fmtTime(d.first_seen))}</div>
+        <div class="k">Last Seen</div><div>${esc(fmtTime(d.last_seen))} (${fmtAge(d.last_seen)})</div>
+      </div>
+    </div>
+
+    <div class="sec">
+      <h3>RSSI History (${data.history.length} samples)</h3>
+      ${buildSparkline(data.history)}
+    </div>
+
+    <div class="sec">
+      <h3>Active Deep Probe (GATT / SDP)</h3>
+      <div class="form-row" style="margin-bottom:8px">
+        <button class="btn-primary" id="probeBtn" onclick="runProbe('${esc(d.mac)}')">Run GATT / SDP Probe</button>
+        <span class="sub" id="probeMsg">Connects briefly to read Device Info, Battery &amp; Services</span>
+      </div>
+      ${d.details && d.details.probe ? `<pre class="json">${esc(JSON.stringify(d.details.probe, null, 2))}</pre>` : ''}
+    </div>
+
+    <div class="sec">
+      <h3>Decoded Protocol &amp; Raw Advertisement Data</h3>
+      <pre class="json">${esc(JSON.stringify(d.details || {}, null, 2))}</pre>
+    </div>
+  `;
+}
+
+function closeDrawer() {
+  selectedMac = null;
+  document.getElementById('backdrop').classList.remove('open');
+}
+
+async function saveMeta(mac) {
+  const label = document.getElementById('lblInput').value.trim();
+  await fetch('/api/device/' + encodeURIComponent(mac) + '/meta', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({label, pinned: !!label})
+  });
+  await refresh();
+  openDrawer(mac);
+}
+async function togglePin(mac, pinned) {
+  await fetch('/api/device/' + encodeURIComponent(mac) + '/meta', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({pinned})
+  });
+  await refresh();
+  openDrawer(mac);
+}
+async function hideDev(mac) {
+  await fetch('/api/device/' + encodeURIComponent(mac) + '/meta', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({hidden: true})
+  });
+  closeDrawer();
+  await refresh();
+}
+async function runProbe(mac) {
+  const btn = document.getElementById('probeBtn');
+  const msg = document.getElementById('probeMsg');
+  btn.disabled = true;
+  msg.textContent = 'Probing device (up to 15s)...';
+  try {
+    const res = await (await fetch('/api/probe/' + encodeURIComponent(mac), {method:'POST'})).json();
+    msg.textContent = res.ok ? 'Probe complete!' : ('Probe error: ' + (res.error || 'failed'));
+    await refresh();
+    openDrawer(mac);
+  } catch (e) {
+    msg.textContent = 'Error: ' + e;
+    btn.disabled = false;
+  }
+}
+
+async function refresh() {
+  try {
+    const [st, devs] = await Promise.all([
+      fetch('/api/stats').then(r => r.json()),
+      fetch('/api/devices?limit=500').then(r => r.json())
+    ]);
+    devices = devs;
+    renderStats(st);
+    renderTable();
+  } catch (e) { console.error(e); }
+}
+
+document.querySelectorAll('.tab').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    currentFilter = btn.dataset.filter;
+    renderTable();
+  });
+});
+document.getElementById('search').addEventListener('input', renderTable);
+document.getElementById('hideRpa').addEventListener('change', renderTable);
+document.getElementById('sortBy').addEventListener('change', renderTable);
+
+refresh();
+setInterval(refresh, 3500);
+</script>
+</body>
+</html>

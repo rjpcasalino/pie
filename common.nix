@@ -44,15 +44,15 @@
   };
 
   # Keep this to make sure wifi works
-  hardware.enableRedistributableFirmware = lib.mkForce false;
-  hardware.firmware = [ pkgs.raspberrypiWirelessFirmware ];
+  hardware.enableRedistributableFirmware = lib.mkDefault false;
+  hardware.firmware = lib.mkDefault [ pkgs.raspberrypiWirelessFirmware ];
   hardware.graphics = {
-    enable = true;
+    enable = lib.mkDefault true;
     enable32Bit = false; # aarch64 only
   };
 
   boot = {
-    kernelModules = [ "vc4" "v3d" ];
+    kernelModules = lib.mkDefault [ "vc4" "v3d" ];
     # FIXME:
     # doesn't work...
     # kernelPackages = pkgs.linuxPackages_rpi3;
@@ -69,7 +69,7 @@
     exportConfiguration = true;
     desktopManager.xfce.enable = false;
     displayManager.startx.enable = false;
-    displayManager.autoLogin.enable = true;
+    displayManager.autoLogin.enable = lib.mkDefault true;
     displayManager.autoLogin.user = "rjpc";
     displayManager.lightdm = {
       enable = lib.mkDefault true;

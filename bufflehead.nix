@@ -1001,6 +1001,13 @@
               description = "Private Homenet Git Forge (replaces rock-gitweb)";
             };
           }
+          {
+            "BT Radar (Bluetooth)" = {
+              icon = "mdi-bluetooth-#38bdf8";
+              href = "https://bt.home.arpa";
+              description = "Dual-Radio BLE 5.0 & Classic BR/EDR Scanner (Pi 3B)";
+            };
+          }
         ];
       }
       {
@@ -1096,6 +1103,18 @@
               widget = {
                 type = "glances";
                 url = "http://glance.home.arpa:61208";
+                version = 4;
+                metric = "info";
+              };
+            };
+          }
+          {
+            "bt (BT Radar Pi)" = {
+              icon = "mdi-bluetooth-#38bdf8";
+              href = "https://ssh.home.arpa/?arg=bt";
+              widget = {
+                type = "glances";
+                url = "http://192.168.12.103:61208";
                 version = 4;
                 metric = "info";
               };
@@ -1303,10 +1322,11 @@
         rock)       target="rjpc@rock.home.arpa" ;;
         nintendo)   target="vrc@nintendo.home.arpa" ;;
         glance)     target="rjpc@glance.home.arpa" ;;
+        bt)         target="rjpc@bt.home.arpa" ;;
         arcade)     target="root@192.168.12.178" ;;
         *)
           echo "Unknown host: $host"
-          echo "Allowed: bufflehead, zits, porthole, yang, rexii, rock, nintendo, glance, arcade"
+          echo "Allowed: bufflehead, zits, porthole, yang, rexii, rock, nintendo, glance, bt, arcade"
           sleep 5
           exit 1
           ;;
@@ -1461,6 +1481,8 @@
           ''"rexii.home.arpa. IN AAAA 2001:470:b:68e::72"''
           ''"glance.home.arpa. IN A 192.168.12.217"''
           ''"glance.home.arpa. IN AAAA 2001:470:b:68e::217"''
+          ''"bt.home.arpa. IN A 192.168.12.103"''
+          ''"bt.home.arpa. IN AAAA 2001:470:b:68e::103"''
         ];
         tls-cert-bundle = "/etc/ssl/certs/ca-bundle.crt";
       };

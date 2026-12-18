@@ -44,7 +44,7 @@
     {
       packages.x86_64-linux.x13s-iso = self.nixosConfigurations.x13s-iso.config.system.build.isoImage;
       packages.aarch64-linux.x13s-iso = self.nixosConfigurations.x13s-iso.config.system.build.isoImage;
-      packages.aarch64-linux.rex-sd = self.nixosConfigurations.rex.config.system.build.sdImage;
+      packages.aarch64-linux.bt-sd = self.nixosConfigurations.bt.config.system.build.sdImage;
       packages.aarch64-linux.glance-sd = self.nixosConfigurations.glance.config.system.build.sdImage;
 
       nixosConfigurations = {
@@ -94,10 +94,11 @@
             ./pi-glances.nix
           ];
         };
-        rex = nixpkgs.lib.nixosSystem {
+        bt = nixpkgs.lib.nixosSystem {
           system = "aarch64-linux";
           modules = piModules ++ [
-            ./rex.nix
+            ./bt.nix
+            ./pi-glances.nix
           ];
         };
         glance = nixpkgs.lib.nixosSystem {
