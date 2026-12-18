@@ -112,7 +112,7 @@
   };
 
   hardware.bluetooth = {
-    enable = false;
+    enable = true;
     powerOnBoot = true;
     settings = {
       General = {
@@ -122,7 +122,7 @@
         Experimental = "true";
       };
       Policy = { AutoEnable = "true"; };
-      LE = { EnableAdvMonInterleaveScan = "true"; };
+      LE = { EnableAdvMonInterleaveScan = "1"; };
     };
   };
 
@@ -1593,6 +1593,22 @@
       OnBootSec = "2m";
       OnUnitActiveSec = "5m";
       Unit = "asus-ipv6-rules.service";
+    };
+  };
+
+  ## OFFICE FANCYLINK LED STICK (DC:8E:95:83:27:BF) — ENDLESS XMAS COLOR CYCLE OVER ONBOARD INTEL BT (hci0)
+  systemd.services.fancylink-xmas = let
+    py = pkgs.python3.withPackages (ps: [ ps.bleak ]);
+  in {
+    description = "FancyLink Office Stick Light (DC:8E:95:83:27:BF) Endless Christmas Color Cycle";
+    wantedBy = [ "multi-user.target" ];
+    after = [ "bluetooth.service" ];
+    wants = [ "bluetooth.service" ];
+    serviceConfig = {
+      ExecStartPre = "${pkgs.coreutils}/bin/sleep 3";
+      ExecStart = "${py}/bin/python3 ${./bt/fancylink_xmas.py} --mac DC:8E:95:83:27:BF --adapter hci0 --interval 2.5 --transition 10 --phase 1";
+      Restart = "always";
+      RestartSec = 5;
     };
   };
 
