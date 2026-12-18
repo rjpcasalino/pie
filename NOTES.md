@@ -1,4 +1,4 @@
-# Homelab Operational Notes
+# Homenet Operational Notes
 
 Host-specific quirks and operational reminders for systems managed or paired with `pie`.
 
@@ -21,7 +21,7 @@ Host-specific quirks and operational reminders for systems managed or paired wit
   ```
 
 ## `yang.home.arpa` (`192.168.12.69`) — Windows AI Host
-- **Ollama (`D:\ollama\start-ollama.bat`):** Keep `OLLAMA_KEEP_ALIVE=-1` — the 2nd RX 7600 XT (`Bus 6`) is on a PCIe x1 slot, so cold-loading 30B models (`homelab-gemma4:latest`) takes ~20–30s if evicted.
+- **Ollama (`D:\ollama\start-ollama.bat`):** Keep `OLLAMA_KEEP_ALIVE=-1` — the 2nd RX 7600 XT (`Bus 6`) is on a PCIe x1 slot, so cold-loading 30B models (`__KEEP_OLLAMA_MODEL_HOMENET_GEMMA4__`) takes ~20–30s if evicted.
 - **Caddy HTTPS (`https://yang.home.arpa` → `:3000`):** Runs via the **`CaddyReverseProxy`** Windows Scheduled Task (`D:\caddy\start-caddy.bat`) with `ExecutionTimeLimit = PT0S` (overrides Windows's default 72h limit). If it ever times out:
   ```powershell
   Get-ScheduledTask -TaskName CaddyReverseProxy
@@ -30,7 +30,7 @@ Host-specific quirks and operational reminders for systems managed or paired wit
 - **Glances (`:61208`):** Runs from `D:\glances\venv` via the `GlancesWebServer` startup Scheduled Task.
 
 ## Shared OpenCode Config (`opencode.jsonc`)
-- [`opencode.jsonc`](./opencode.jsonc) is the single source of truth across homelab machines (`yang.home.arpa:11434`, `zits.home.arpa:11434`, `bufflehead.home.arpa:8085`).
+- [`opencode.jsonc`](./opencode.jsonc) is the single source of truth across homenet machines (`yang.home.arpa:11434`, `zits.home.arpa:11434`, `bufflehead.home.arpa:8085`).
 - **`arty`** deploys it automatically via `arty.nix`; on **`zits`** (or macOS), symlink it:
   ```sh
   ln -sfn ~/git/personal/pie/opencode.jsonc ~/.config/opencode/opencode.jsonc

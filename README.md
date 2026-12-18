@@ -1,6 +1,6 @@
-# pie — Homelab NixOS Flake & Image Builder
+# pie — Homenet NixOS Flake & Image Builder
 
-NixOS flake for building and deploying homelab systems (`bufflehead`, ThinkPad X13s `arty`, and Raspberry Pi fleet) with standard `nixos-rebuild`, plus a shareable ThinkPad X13s installer ISO and Kiwix ZIM scripts. Originally based on [plmercereau/nixos-pi-zero-2](https://github.com/plmercereau/nixos-pi-zero-2).
+NixOS flake for building and deploying homenet systems (`bufflehead`, ThinkPad X13s `arty`, and Raspberry Pi fleet) with standard `nixos-rebuild`, plus a shareable ThinkPad X13s installer ISO and Kiwix ZIM scripts. Originally based on [plmercereau/nixos-pi-zero-2](https://github.com/plmercereau/nixos-pi-zero-2).
 
 See **[NOTES.md](./NOTES.md)** for host-specific operational notes (Threadfin, `porthole`, `yang`, and shared OpenCode config).
 

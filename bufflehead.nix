@@ -829,7 +829,7 @@
     };
   };
 
-  ## HOMEPAGE — HOMELAB SINGLE-PANE DASHBOARD (https://home.home.arpa)
+  ## HOMEPAGE — HOMENET SINGLE-PANE DASHBOARD (https://home.home.arpa)
   services.homepage-dashboard = {
     enable = true;
     listenPort = 8082;
@@ -837,7 +837,7 @@
     allowedHosts = "home.home.arpa,dash.home.arpa,bufflehead.home.arpa,bufflehead.local,192.168.12.122:8082,localhost:8082";
     environmentFiles = [ "/var/lib/homepage-dashboard/secrets.env" ];
     settings = {
-      title = "12AngryPeople Homelab";
+      title = "12AngryPeople Homenet";
       theme = "dark";
       color = "slate";
       headerStyle = "clean";
@@ -998,7 +998,7 @@
             "Forgejo Git" = {
               icon = "forgejo.png";
               href = "https://git.home.arpa";
-              description = "Private Homelab Git Forge (replaces rock-gitweb)";
+              description = "Private Homenet Git Forge (replaces rock-gitweb)";
             };
           }
         ];
@@ -1023,8 +1023,8 @@
               href = "https://ssh.home.arpa/?arg=zits";
               widget = {
                 type = "glances";
-                url = "http://192.168.12.58:61208";
-                version = 4;
+                url = "http://zits.home.arpa:61208";
+                version = 5;
                 metric = "info";
               };
             };
@@ -1145,7 +1145,7 @@
       }
     ];
     customCSS = ''
-      #homelab-ssh-panel {
+      #homenet-ssh-panel {
         position: fixed;
         right: 24px;
         bottom: 24px;
@@ -1165,16 +1165,16 @@
         overflow: hidden;
         resize: both;
       }
-      #homelab-ssh-panel.minimized {
+      #homenet-ssh-panel.minimized {
         height: 38px !important;
         min-height: 38px;
         width: 280px !important;
         resize: none;
       }
-      #homelab-ssh-panel.minimized iframe {
+      #homenet-ssh-panel.minimized iframe {
         display: none;
       }
-      #homelab-ssh-header {
+      #homenet-ssh-header {
         display: flex;
         align-items: center;
         justify-content: space-between;
@@ -1188,11 +1188,11 @@
         user-select: none;
         border-bottom: 1px solid #334155;
       }
-      #homelab-ssh-controls {
+      #homenet-ssh-controls {
         display: flex;
         gap: 6px;
       }
-      #homelab-ssh-controls button {
+      #homenet-ssh-controls button {
         background: #334155;
         color: #e2e8f0;
         border: none;
@@ -1203,10 +1203,10 @@
         font-size: 13px;
         line-height: 1;
       }
-      #homelab-ssh-controls button:hover {
+      #homenet-ssh-controls button:hover {
         background: #475569;
       }
-      #homelab-ssh-frame {
+      #homenet-ssh-frame {
         flex: 1;
         width: 100%;
         border: none;
@@ -1215,29 +1215,29 @@
     '';
     customJS = ''
       (function () {
-        if (window.__homelabSshPanelInit) return;
-        window.__homelabSshPanelInit = true;
+        if (window.__homenetSshPanelInit) return;
+        window.__homenetSshPanelInit = true;
 
         function openTerminal(url) {
           const parsed = new URL(url, window.location.href);
           const host = parsed.searchParams.get("arg") || "bufflehead";
-          let panel = document.getElementById("homelab-ssh-panel");
+          let panel = document.getElementById("homenet-ssh-panel");
           if (!panel) {
             panel = document.createElement("div");
-            panel.id = "homelab-ssh-panel";
+            panel.id = "homenet-ssh-panel";
             panel.innerHTML =
-              '<div id="homelab-ssh-header">' +
-              '  <span id="homelab-ssh-title"></span>' +
-              '  <div id="homelab-ssh-controls">' +
-              '    <button id="homelab-ssh-min" title="Minimize / Restore">_</button>' +
-              '    <button id="homelab-ssh-pop" title="Open in new tab">↗</button>' +
-              '    <button id="homelab-ssh-close" title="Close">×</button>' +
+              '<div id="homenet-ssh-header">' +
+              '  <span id="homenet-ssh-title"></span>' +
+              '  <div id="homenet-ssh-controls">' +
+              '    <button id="homenet-ssh-min" title="Minimize / Restore">_</button>' +
+              '    <button id="homenet-ssh-pop" title="Open in new tab">↗</button>' +
+              '    <button id="homenet-ssh-close" title="Close">×</button>' +
               '  </div>' +
               '</div>' +
-              '<iframe id="homelab-ssh-frame" allow="clipboard-read; clipboard-write"></iframe>';
+              '<iframe id="homenet-ssh-frame" allow="clipboard-read; clipboard-write"></iframe>';
             document.body.appendChild(panel);
 
-            const header = document.getElementById("homelab-ssh-header");
+            const header = document.getElementById("homenet-ssh-header");
             let dragging = false, sx = 0, sy = 0, ox = 0, oy = 0;
             header.addEventListener("mousedown", (e) => {
               if (e.target.tagName === "BUTTON") return;
@@ -1248,7 +1248,7 @@
               panel.style.right = "auto";
               panel.style.bottom = "auto";
               sx = e.clientX; sy = e.clientY; ox = r.left; oy = r.top;
-              document.getElementById("homelab-ssh-frame").style.pointerEvents = "none";
+              document.getElementById("homenet-ssh-frame").style.pointerEvents = "none";
             });
             window.addEventListener("mousemove", (e) => {
               if (!dragging) return;
@@ -1258,21 +1258,21 @@
             window.addEventListener("mouseup", () => {
               if (!dragging) return;
               dragging = false;
-              const fr = document.getElementById("homelab-ssh-frame");
+              const fr = document.getElementById("homenet-ssh-frame");
               if (fr) fr.style.pointerEvents = "auto";
             });
 
-            document.getElementById("homelab-ssh-min").onclick = () => {
+            document.getElementById("homenet-ssh-min").onclick = () => {
               panel.classList.toggle("minimized");
             };
-            document.getElementById("homelab-ssh-close").onclick = () => {
+            document.getElementById("homenet-ssh-close").onclick = () => {
               panel.remove();
             };
           }
           panel.classList.remove("minimized");
-          document.getElementById("homelab-ssh-title").textContent = "SSH · " + host;
-          document.getElementById("homelab-ssh-pop").onclick = () => window.open(url, "_blank");
-          document.getElementById("homelab-ssh-frame").src = url;
+          document.getElementById("homenet-ssh-title").textContent = "SSH · " + host;
+          document.getElementById("homenet-ssh-pop").onclick = () => window.open(url, "_blank");
+          document.getElementById("homenet-ssh-frame").src = url;
         }
 
         document.addEventListener("click", (e) => {
@@ -1322,7 +1322,7 @@
     serviceConfig = {
       User = "rjpc";
       Group = "users";
-      ExecStart = "${pkgs.ttyd}/bin/ttyd -i 127.0.0.1 -p 7681 -I /var/lib/ttyd-ssh/index.html -W -a -t fontSize=14 -t 'titleFixed=Homelab SSH' ${sshJump}";
+      ExecStart = "${pkgs.ttyd}/bin/ttyd -i 127.0.0.1 -p 7681 -I /var/lib/ttyd-ssh/index.html -W -a -t fontSize=14 -t 'titleFixed=Homenet SSH' ${sshJump}";
       Restart = "always";
       RestartSec = 3;
     };
@@ -1334,7 +1334,7 @@
     openFirewall = true;
   };
 
-  ## UPTIME KUMA — HOMELAB UPTIME & ALERTING (https://status.home.arpa)
+  ## UPTIME KUMA — HOMENET UPTIME & ALERTING (https://status.home.arpa)
   services.uptime-kuma = {
     enable = true;
     settings = {

@@ -1,7 +1,7 @@
 { pkgs, lib, ... }:
 
 let
-  # Multi-mode homelab kiosk launcher for Chromium on Wayland
+  # Multi-mode homenet kiosk launcher for Chromium on Wayland
   # Uses persistent Chromium (--remote-debugging-port=9222) with 5 pre-opened tabs
   # so swiping switches tabs instantly without killing/flashing the browser.
   launch-kiosk = pkgs.writeShellScriptBin "launch-kiosk" ''
@@ -165,7 +165,7 @@ in
     output * bg #000000 solid_color
     set $mod Mod4
 
-    # Hotkeys to switch Homelab Kiosk modes
+    # Hotkeys to switch Homenet Kiosk modes
     bindsym $mod+1 exec ${launch-kiosk}/bin/launch-kiosk 1
     bindsym $mod+2 exec ${launch-kiosk}/bin/launch-kiosk 2
     bindsym $mod+3 exec ${launch-kiosk}/bin/launch-kiosk 3
@@ -202,7 +202,7 @@ in
       -g "2,RL,*,*,R,${launch-kiosk}/bin/launch-kiosk next" \
       -g "1,DU,B,*,R,${pkgs.procps}/bin/pkill -SIGUSR2 wvkbd-mobintl" \
       -g "2,UD,*,*,R,${pkgs.procps}/bin/pkill -SIGUSR1 wvkbd-mobintl"
-    # Auto-start Homelab Dashboard on boot straight from Sway
+    # Auto-start Homenet Dashboard on boot straight from Sway
     exec ${launch-kiosk}/bin/launch-kiosk 1
   '';
 

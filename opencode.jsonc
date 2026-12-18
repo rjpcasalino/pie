@@ -72,8 +72,8 @@
           "tools": true,
           "limit": { "context": 65536, "output": 16384 }
         },
-        "homelab-gemma4:latest": {
-          "name": "Homelab Gemma 4 31B (with homelab system prompt)",
+        "__KEEP_OLLAMA_MODEL_HOMENET_GEMMA4__": {
+          "name": "Homenet Gemma 4 31B (with homenet system prompt)",
           "reasoning": true,
           "interleaved": { "field": "reasoning" },
           "tools": true,

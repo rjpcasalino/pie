@@ -27,7 +27,7 @@ LAT, LON = 47.6062, -122.3321
 ROCK_IP = "192.168.12.80"
 
 BTN_PINS = {5: "today", 6: "forecast", 13: "rock", 19: "refresh"}
-BTN_DOUBLE = {5: "homelab", 6: "ota", 13: "qr", 19: "invert"}
+BTN_DOUBLE = {5: "homenet", 6: "ota", 13: "qr", 19: "invert"}
 DOUBLE_PRESS_SEC = 0.40
 
 WMO_CODES = {
@@ -271,14 +271,14 @@ def render_rock(data):
     return img
 
 
-def render_homelab(data):
+def render_homenet(data):
     img = Image.new("1", (W, H), 1)
     d = ImageDraw.Draw(img)
     f_med = load_font(15, bold=True)
     f_txt = load_font(13, bold=False)
     f_sm = load_font(11, bold=False)
 
-    draw_header(d, "HOMELAB PULSE", data.get("fetched", ""), f_med, f_sm)
+    draw_header(d, "HOMENET PULSE", data.get("fetched", ""), f_med, f_sm)
     hosts = [
         ("bufflehead", "192.168.12.122"),
         ("rex", "192.168.12.103"),
@@ -300,7 +300,7 @@ def render_homelab(data):
         if y < 140:
             d.line((8, y - 6, W - 8, y - 6), fill=0)
 
-    draw_footer(d, "homelab", f_sm)
+    draw_footer(d, "homenet", f_sm)
     return img
 
 
@@ -344,7 +344,7 @@ def render_qr(data):
     f_txt = load_font(13, bold=False)
     f_sm = load_font(11, bold=False)
 
-    draw_header(d, "HOMELAB DASH", data.get("fetched", ""), f_med, f_sm)
+    draw_header(d, "HOMENET DASH", data.get("fetched", ""), f_med, f_sm)
     qr = qrcode.QRCode(box_size=3, border=1)
     qr.add_data("https://dash.home.arpa")
     qr.make(fit=True)
@@ -365,8 +365,8 @@ def render_view(view, data, dark=False):
         img = render_forecast(data)
     elif view == "rock":
         img = render_rock(data)
-    elif view == "homelab":
-        img = render_homelab(data)
+    elif view == "homenet":
+        img = render_homenet(data)
     elif view == "ota":
         img = render_ota(data)
     elif view == "qr":

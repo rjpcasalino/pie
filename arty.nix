@@ -166,11 +166,11 @@ let
     ssh yang "powershell -Command \"Get-Content -Path D:\ollama\ollama.log -Wait -Tail 30\""
   '';
 
-  homelabSecrets = pkgs.writeShellScriptBin "homelab-secrets" ''
+  homenetSecrets = pkgs.writeShellScriptBin "homenet-secrets" ''
     set -euo pipefail
-    SECRETS_FILE="''${HOMELAB_SECRETS_FILE:-/home/rjpc/homelab-docs/secrets.enc.yaml}"
+    SECRETS_FILE="''${HOMENET_SECRETS_FILE:-/home/rjpc/homenet-docs/secrets.enc.yaml}"
     if [ $# -lt 1 ]; then
-      echo "Usage: homelab-secrets [view|edit|get <yaml_path>]"
+      echo "Usage: homenet-secrets [view|edit|get <yaml_path>]"
       exit 1
     fi
     case "$1" in
@@ -181,7 +181,7 @@ let
         ${pkgs.yq-go}/bin/yq eval ".''${2}" <(${pkgs.sops}/bin/sops -d "$SECRETS_FILE")
         ;;
       *)
-        echo "Usage: homelab-secrets [view|edit|get <yaml_path>]"
+        echo "Usage: homenet-secrets [view|edit|get <yaml_path>]"
         exit 1
         ;;
     esac
@@ -1049,7 +1049,7 @@ EOF
         fi
         chown -h -R "$(stat -c '%u:%g' "$user_dir")" "$user_dir/.config/waybar" || true
 
-        # Link shared homelab OpenCode config
+        # Link shared homenet OpenCode config
         mkdir -p "$user_dir/.config/opencode"
         ln -sf "/etc/xdg/opencode/opencode.jsonc" "$user_dir/.config/opencode/opencode.jsonc"
         chown -h -R "$(stat -c '%u:%g' "$user_dir")" "$user_dir/.config/opencode" || true
@@ -1395,7 +1395,7 @@ EOF
     settings.PasswordAuthentication = true;
   };
 
-  # 11. Essential Packages, Apps & Homelab Tools
+  # 11. Essential Packages, Apps & Homenet Tools
   environment.systemPackages = with pkgs; [
     # Core & Hardware
     git
@@ -1456,7 +1456,7 @@ EOF
     wallpaperChanger
     waybarFontSizeScript
 
-    # Nix & Homelab Secrets / AI Offload
+    # Nix & Homenet Secrets / AI Offload
     age
     sops
     nixpkgs-fmt
@@ -1465,7 +1465,7 @@ EOF
     opencode
     yangStream
     yangLogs
-    homelabSecrets
+    homenetSecrets
     statusScript
     panelScript
     swayWindowSwitcher
