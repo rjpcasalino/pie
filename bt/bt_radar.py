@@ -552,7 +552,13 @@ class BLECoordinator:
 
         log.info("Starting continuous BLE scanner on %s", self.store.ble_hci)
         while True:
+            while self._pause_req.is_set() or self._has_connected_effect():
+                self._scan_paused.set()
+                await asyncio.sleep(0.5)
             await self._resume_ok.wait()
+            if self._pause_req.is_set() or self._has_connected_effect():
+                self._scan_paused.set()
+                continue
             self._scan_paused.clear()
             scanner = None
             try:
@@ -575,14 +581,14 @@ class BLECoordinator:
                 await scanner.start()
                 elapsed = 0.0
                 while elapsed < 180.0:
-                    if self._pause_req.is_set():
+                    if self._pause_req.is_set() or self._has_connected_effect():
                         break
                     await asyncio.sleep(0.25)
                     elapsed += 0.25
             except Exception as e:
                 err_s = str(e)
                 log.warning("BLE scanner on %s restarted after error: %s", self.store.ble_hci, err_s)
-                if "not found" in err_s.lower() or "notready" in err_s.lower():
+                if "adapter '" in err_s.lower() or "notready" in err_s.lower():
                     self.refresh_ble_adapter()
                 await asyncio.sleep(3)
             finally:
@@ -591,9 +597,8 @@ class BLECoordinator:
                         await scanner.stop()
                     except Exception:
                         pass
-                if self._pause_req.is_set():
+                if self._pause_req.is_set() or self._has_connected_effect():
                     self._scan_paused.set()
-                    await self._resume_ok.wait()
 
     def run_exclusive(self, coro, timeout: float = 45.0) -> Any:
         """Pause BLE scanning cleanly, run an async GATT operation on the shared loop, and resume scanning."""
