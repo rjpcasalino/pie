@@ -1322,7 +1322,7 @@
     serviceConfig = {
       User = "rjpc";
       Group = "users";
-      ExecStart = "${pkgs.ttyd}/bin/ttyd -i 127.0.0.1 -p 7681 -W -a -t fontSize=14 -t 'titleFixed=Homelab SSH' ${sshJump}";
+      ExecStart = "${pkgs.ttyd}/bin/ttyd -i 127.0.0.1 -p 7681 -I /var/lib/ttyd-ssh/index.html -W -a -t fontSize=14 -t 'titleFixed=Homelab SSH' ${sshJump}";
       Restart = "always";
       RestartSec = 3;
     };
