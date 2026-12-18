@@ -3,3 +3,4 @@ result
 /run/secrets/
 secrets/*.env
 secrets/*.psk
+__pycache__/
