@@ -122,13 +122,14 @@ def discover_adapters() -> list[dict[str, Any]]:
         hci = os.path.basename(hci_path)
         idx = int(hci.replace("hci", ""))
         real = Path(hci_path).resolve()
-        vid = pid = product = ""
+        vid = pid = product = usb_dev = ""
         bus = "serial"
         for parent in [real] + list(real.parents):
             if (parent / "idVendor").is_file() and (parent / "idProduct").is_file():
                 vid = _read_text(parent / "idVendor").lower()
                 pid = _read_text(parent / "idProduct").lower()
                 product = _read_text(parent / "product")
+                usb_dev = str(parent)
                 bus = "usb"
                 break
         vidpid = f"{vid}:{pid}" if vid and pid else ""
@@ -143,6 +144,7 @@ def discover_adapters() -> list[dict[str, Any]]:
                 "hci": hci,
                 "index": idx,
                 "bus": bus,
+                "usb_dev": usb_dev,
                 "vidpid": vidpid,
                 "chip": chip,
                 "addr": info.get("addr", ""),
@@ -155,8 +157,9 @@ def discover_adapters() -> list[dict[str, Any]]:
 
 
 def assign_and_power_adapters() -> tuple[list[dict[str, Any]], dict[str, Any] | None, dict[str, Any] | None]:
-    """Power on USB adapters and assign BLE (BT 5.0 preferred) + Classic BR/EDR (BT 4.0 preferred)."""
+    """Power on USB adapters (auto-recovering any dwc2 firmware-timeout USB dongle) and assign BLE + Classic."""
     adapters = discover_adapters()
+    reauthorized = False
     for a in adapters:
         if a["bus"] == "usb" and not a["up"]:
             try:
@@ -167,6 +170,28 @@ def assign_and_power_adapters() -> tuple[list[dict[str, Any]], dict[str, Any] | 
                 pass
     time.sleep(0.5)
     adapters = discover_adapters()
+
+    # Self-heal Broadcom BCM20702A1 / dwc2 cold-boot HCI_Reset timeout (-110) via USB re-authorize
+    for a in adapters:
+        if a["bus"] == "usb" and not a["up"] and a.get("usb_dev"):
+            auth_path = Path(a["usb_dev"]) / "authorized"
+            if auth_path.is_file():
+                log.warning("USB adapter %s (%s) is down after boot; re-authorizing %s", a["hci"], a["chip"], a["usb_dev"])
+                try:
+                    auth_path.write_text("0\n")
+                    time.sleep(1.0)
+                    auth_path.write_text("1\n")
+                    reauthorized = True
+                except OSError as e:
+                    log.warning("Failed to re-authorize %s: %s", a["usb_dev"], e)
+    if reauthorized:
+        time.sleep(3.5)
+        adapters = discover_adapters()
+        for a in adapters:
+            if a["bus"] == "usb" and not a["up"]:
+                subprocess.run(["btmgmt", "--index", str(a["index"]), "power", "on"], check=False, timeout=5)
+        time.sleep(0.5)
+        adapters = discover_adapters()
 
     usb_up = [a for a in adapters if a["bus"] == "usb" and a["up"]]
     all_up = [a for a in adapters if a["up"]]
