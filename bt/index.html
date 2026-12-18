@@ -198,6 +198,8 @@
       <button class="tab" data-filter="all">All (24h+)</button>
     </div>
     <div class="controls">
+      <button class="btn-accent" id="allWarmBtn" style="background:rgba(251,191,36,0.18);border-color:rgba(251,191,36,0.45);color:#fde68a" onclick="allFancyLinkWarmWhite()" title="Stop Xmas shows and set all FancyLink sticks to default Warm White 2700K (releases BLE for Alexa)">☀️ All Lights Warm White</button>
+      <button class="btn-accent" id="allXmasBtn" style="background:rgba(34,197,94,0.16);border-color:rgba(34,197,94,0.45);color:#86efac" onclick="allFancyLinkXmas()" title="Start wall-clock synchronized Christmas cycle across all FancyLink sticks">🎄 All Lights Xmas</button>
       <button class="btn-accent" id="batchBtn" onclick="runBatchIdentify()">Auto-Identify Nearby</button>
       <label class="toggle"><input type="checkbox" id="hideRpa" /> Hide unnamed RPAs</label>
       <input type="search" id="search" placeholder="Search MAC, name, vendor..." />
@@ -478,18 +480,65 @@ function renderQuickControls(d) {
     btns = `
       ${xmasBanner}
       <div class="form-row" style="margin-bottom:8px">
+        <button class="btn-primary" style="background:#f59e0b;color:#0b1020" onclick="sendCmd('${mac}','silabs_light_warm_white',{kelvin:2700,brightness:100})">☀️ Warm White (Default)</button>
         <button class="btn-emerald" onclick="sendCmd('${mac}','silabs_light_on')">Light On</button>
         <button class="btn-secondary" onclick="sendCmd('${mac}','silabs_light_off')">Light Off</button>
-        <button class="btn-secondary" onclick="sendCmd('${mac}','silabs_light_read')">Read State</button>
         ${eff && eff.effect === 'xmas'
           ? `<button class="btn-secondary" style="border-color:#ef4444;color:#fca5a5" onclick="sendCmd('${mac}','silabs_light_xmas_stop')">⏹ Stop Xmas</button>`
           : `<button class="btn-emerald" onclick="sendCmd('${mac}','silabs_light_xmas_start',{interval:2.5,transition:10})">🎄 Start Xmas Cycle</button>`}
       </div>
+      <div class="form-row" style="margin-bottom:8px">
+        <button class="btn-secondary" onclick="sendCmd('${mac}','silabs_light_temp',{kelvin:2700})">2700K Warm</button>
+        <button class="btn-secondary" onclick="sendCmd('${mac}','silabs_light_temp',{kelvin:3000})">3000K Soft</button>
+        <button class="btn-secondary" onclick="sendCmd('${mac}','silabs_light_temp',{kelvin:4000})">4000K Neutral</button>
+        <button class="btn-secondary" onclick="sendCmd('${mac}','silabs_light_temp',{kelvin:5500})">5500K Daylight</button>
+        <button class="btn-secondary" onclick="sendCmd('${mac}','silabs_light_read')">Read State</button>
+      </div>
       <div class="form-row">
-        <input type="color" id="flColor" value="#ff0800" style="height:32px;width:44px;background:none;border:1px solid var(--border);border-radius:6px;cursor:pointer"/>
+        <input type="color" id="flColor" value="#ffd4a3" style="height:32px;width:44px;background:none;border:1px solid var(--border);border-radius:6px;cursor:pointer"/>
         <button class="btn-primary" onclick="sendCmd('${mac}','silabs_light_color',{color:document.getElementById('flColor').value})">Set Color</button>
         <input type="range" id="flBri" min="1" max="100" value="100" style="width:90px"/>
         <button class="btn-secondary" onclick="sendCmd('${mac}','silabs_light_brightness',{brightness:document.getElementById('flBri').value})">Brightness</button>
+      </div>
+      <div class="sub" style="margin-top:6px">Dual-radio Silabs DMP (BLE + Zigbee/Alexa): Warm White / Stop Xmas disconnects BLE cleanly so Alexa voice control works without conflict.</div>
+    `;
+    return `
+      <div class="sec">
+        <h3>⚡ Quick Device Controls (${esc(ctrlLabel(d))})</h3>
+        ${btns}
+        <div id="cmdOut"></div>
+      </div>
+    `;
+  } else if (p === 'hatch') {
+    btns = `
+      <div class="form-row" style="margin-bottom:8px">
+        <button class="btn-secondary" onclick="sendCmd('${mac}','hatch_read')">Read Live State</button>
+        <button class="btn-emerald" onclick="sendCmd('${mac}','hatch_on')">Turn On</button>
+        <button class="btn-secondary" onclick="sendCmd('${mac}','hatch_off')">Turn Off</button>
+      </div>
+      <div class="form-row" style="margin-bottom:8px">
+        <input type="color" id="hatchColor" value="#ff9944" style="height:32px;width:44px;background:none;border:1px solid var(--border);border-radius:6px;cursor:pointer"/>
+        <input type="range" id="hatchBri" min="0" max="100" value="40" style="width:85px" title="Brightness"/>
+        <button class="btn-primary" onclick="sendCmd('${mac}','hatch_color',{color:document.getElementById('hatchColor').value,brightness:document.getElementById('hatchBri').value})">Set Nightlight</button>
+      </div>
+      <div class="form-row">
+        <select id="hatchSound">
+          <option value="0">Sound: Off</option>
+          <option value="3" selected>Pink Noise</option>
+          <option value="5">Ocean</option>
+          <option value="7">Rain</option>
+          <option value="6">Wind</option>
+          <option value="2">Stream</option>
+          <option value="4">Dryer</option>
+          <option value="9">Birds</option>
+          <option value="10">Crickets</option>
+          <option value="11">Brahms</option>
+          <option value="13">Twinkle</option>
+          <option value="14">Rock-a-bye</option>
+        </select>
+        <button class="btn-secondary" onclick="sendCmd('${mac}','hatch_sound',{sound:document.getElementById('hatchSound').value})">Set Sound</button>
+        <input type="range" id="hatchVol" min="0" max="100" value="30" style="width:80px" title="Volume"/>
+        <button class="btn-secondary" onclick="sendCmd('${mac}','hatch_volume',{volume:document.getElementById('hatchVol').value})">Volume</button>
       </div>
     `;
     return `
@@ -701,12 +750,56 @@ async function sendCmd(mac, action, extra = {}) {
       body: JSON.stringify({action, ...extra})
     })).json();
     out.innerHTML = `<div class="cmd-out" style="color:${res.ok ? '#86efac' : '#fca5a5'}">${esc(JSON.stringify(res, null, 2))}</div>`;
-    if (action === 'silabs_light_xmas_start' || action === 'silabs_light_xmas_stop') {
+    if (action === 'silabs_light_xmas_start' || action === 'silabs_light_xmas_stop' || action === 'silabs_light_warm_white') {
       await refresh();
       openDrawer(mac);
     }
   } catch (e) {
     out.innerHTML = `<div class="cmd-out" style="color:#fca5a5">Error: ${esc(e)}</div>`;
+  }
+}
+async function allFancyLinkWarmWhite() {
+  const btn = document.getElementById('allWarmBtn');
+  const lights = devices.filter(d => d.controllable_profile === 'silabs_light');
+  if (!lights.length) { showToast('No FancyLink lights found.'); return; }
+  btn.disabled = true;
+  showToast(`Switching ${lights.length} FancyLink light(s) to default Warm White (2700K)...`);
+  try {
+    const results = await Promise.all(lights.map(d =>
+      fetch('/api/command/' + encodeURIComponent(d.mac), {
+        method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({action: 'silabs_light_warm_white', kelvin: 2700, brightness: 100})
+      }).then(r => r.json())
+    ));
+    const okN = results.filter(r => r.ok).length;
+    showToast(`☀️ Warm White (2700K) set on ${okN}/${lights.length} FancyLink lights (BLE released for Alexa).`);
+    await refresh();
+  } catch (e) {
+    showToast('Warm White error: ' + e);
+  } finally {
+    btn.disabled = false;
+  }
+}
+async function allFancyLinkXmas() {
+  const btn = document.getElementById('allXmasBtn');
+  const lights = devices.filter(d => d.controllable_profile === 'silabs_light');
+  if (!lights.length) { showToast('No FancyLink lights found.'); return; }
+  btn.disabled = true;
+  showToast(`Starting synchronized Xmas color cycle on ${lights.length} FancyLink light(s)...`);
+  try {
+    const results = await Promise.all(lights.map((d, idx) =>
+      fetch('/api/command/' + encodeURIComponent(d.mac), {
+        method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({action: 'silabs_light_xmas_start', interval: 2.5, transition: 10, phase: idx % 2})
+      }).then(r => r.json())
+    ));
+    const okN = results.filter(r => r.ok).length;
+    showToast(`🎄 Synchronized Xmas cycle started on ${okN}/${lights.length} FancyLink lights.`);
+    await refresh();
+  } catch (e) {
+    showToast('Xmas start error: ' + e);
+  } finally {
+    btn.disabled = false;
   }
 }
 async function gattRead(mac, uuid) {

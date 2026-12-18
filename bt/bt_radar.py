@@ -56,7 +56,16 @@ SWITCHBOT_WRITE_UUID = "cba20002-224d-11e6-9fb8-0002a5d5c51b"
 GOVEE_WRITE_UUID = "00010203-0405-0607-0809-0a0b0c0d2b11"
 SILABS_LIGHT_SVC_UUID = "bae55b96-7d19-458d-970c-50613d801bc9"
 SILABS_LIGHT_STATE_UUID = "76e137ac-b15f-49d7-9c4c-e278e6492ad9"
+HATCH_CTRL_SVC_UUID = "02240001-5efd-47eb-9c1a-de53f7a2b232"
+HATCH_WRITE_UUID = "02240002-5efd-47eb-9c1a-de53f7a2b232"
+HATCH_FEEDBACK_UUID = "02260002-5efd-47eb-9c1a-de53f7a2b232"
 IMMEDIATE_ALERT_UUID = "00002a06-0000-1000-8000-00805f9b34fb"
+
+HATCH_SOUNDS: dict[int, str] = {
+    0: "None", 2: "Stream", 3: "Pink Noise", 4: "Dryer", 5: "Ocean",
+    6: "Wind", 7: "Rain", 9: "Bird", 10: "Crickets", 11: "Brahms",
+    13: "Twinkle", 14: "Rock-a-bye",
+}
 
 SCHEMA_SQL = """
 PRAGMA journal_mode=WAL;
@@ -285,8 +294,27 @@ def _fancylink_color_xy(x_u16: int, y_u16: int, trans: int = 4, ctrl: int = 0x03
 
 
 def _fancylink_temp(kelvin: int, trans: int = 4, ctrl: int = 0x03) -> bytes:
+    """Zigbee ZCL Color Control (0x0300) MoveToColorTemperature (0x0A) in mireds (1,000,000 / K)."""
     k = max(2000, min(6500, int(kelvin)))
-    return bytes([ctrl, 0x00, 0x03, 0x0A]) + k.to_bytes(2, "little") + max(0, min(65535, int(trans))).to_bytes(2, "little")
+    mired = max(153, min(500, round(1_000_000 / k)))
+    return bytes([ctrl, 0x00, 0x03, 0x0A]) + mired.to_bytes(2, "little") + max(0, min(65535, int(trans))).to_bytes(2, "little")
+
+
+def _decode_hatch_feedback(raw: bytes) -> dict[str, Any]:
+    out: dict[str, Any] = {"hex": raw.hex(), "len": len(raw)}
+    if len(raw) >= 15 and raw[5] == ord("C") and raw[10] == ord("S") and raw[13] == ord("P"):
+        r, g, b, bri = raw[6], raw[7], raw[8], raw[9]
+        snd, vol = raw[11], raw[12]
+        powered = not bool(raw[14] & 0x01)
+        out.update({
+            "power": "on" if powered else "off",
+            "color_hex": f"#{r:02x}{g:02x}{b:02x}",
+            "brightness_pct": round(bri * 100 / 255),
+            "sound_id": snd,
+            "sound": HATCH_SOUNDS.get(snd, f"Track {snd}"),
+            "volume_pct": round(vol * 100 / 255),
+        })
+    return out
 
 
 # Vibrant Christmas palette in CIE 1931 XY (0..65279) tuned for FancyLink/Bweetech RGB LED sticks
@@ -1275,6 +1303,8 @@ async def _gatt_probe_async(mac: str, adapter: str, timeout: float = 10.0) -> di
             su = svc.uuid.lower()
             if su == SILABS_LIGHT_SVC_UUID:
                 detected_profile = detected_profile or "silabs_light"
+            elif su == HATCH_CTRL_SVC_UUID:
+                detected_profile = detected_profile or "hatch"
             elif su.startswith("00001802-"):
                 detected_profile = detected_profile or "immediate_alert"
             chars = []
@@ -1462,7 +1492,18 @@ def execute_device_command(store: RadarStore, coord: BLECoordinator, mac: str, a
 
     async def _run() -> dict[str, Any]:
         hci = store.ble_hci or coord.refresh_ble_adapter()
-        async with _make_bleak_client(mac, hci, timeout=10.0) as client:
+        target: Any = mac
+        try:
+            try:
+                found = await BleakScanner.find_device_by_address(mac, timeout=4.0, bluez={"adapter": hci})
+            except TypeError:
+                found = await BleakScanner.find_device_by_address(mac, timeout=4.0, adapter=hci)
+            if found is not None:
+                target = found
+                await asyncio.sleep(0.3)
+        except Exception:
+            pass
+        async with _make_bleak_client(target, hci, timeout=10.0) as client:
             if action in ("switchbot_press", "switchbot_on", "switchbot_off"):
                 cmd_map = {
                     "switchbot_press": bytes([0x57, 0x01, 0x00]),
@@ -1472,6 +1513,28 @@ def execute_device_command(store: RadarStore, coord: BLECoordinator, mac: str, a
                 data = cmd_map[action]
                 await client.write_gatt_char(SWITCHBOT_WRITE_UUID, data, response=False)
                 return {"ok": True, "action": action, "uuid": SWITCHBOT_WRITE_UUID, "sent_hex": data.hex()}
+
+            if action in ("hatch_read", "hatch_on", "hatch_off", "hatch_color", "hatch_sound", "hatch_volume"):
+                if action == "hatch_read":
+                    raw = bytes(await client.read_gatt_char(HATCH_FEEDBACK_UUID))
+                    return {"ok": True, "action": action, "state": _decode_hatch_feedback(raw)}
+                if action == "hatch_on":
+                    pkt = b"SI\x01"
+                elif action == "hatch_off":
+                    pkt = b"SI\x00"
+                elif action == "hatch_sound":
+                    trk = max(0, min(14, int(params.get("sound", 0))))
+                    pkt = b"SN" + bytes([trk])
+                elif action == "hatch_volume":
+                    pct = max(0, min(100, int(params.get("volume", 30))))
+                    pkt = b"SV" + bytes([round(pct * 255 / 100)])
+                else:
+                    hex_col = str(params.get("color", "#ff9944")).lstrip("#")
+                    r, g, b = int(hex_col[0:2], 16), int(hex_col[2:4], 16), int(hex_col[4:6], 16)
+                    bri_pct = max(0, min(100, int(params.get("brightness", 50))))
+                    pkt = b"SC" + bytes([r, g, b, round(bri_pct * 255 / 100)])
+                await client.write_gatt_char(HATCH_WRITE_UUID, pkt, response=True)
+                return {"ok": True, "action": action, "uuid": HATCH_WRITE_UUID, "sent_hex": pkt.hex()}
 
             if action in ("govee_on", "govee_off", "govee_brightness", "govee_color"):
                 if action == "govee_on":
@@ -1496,6 +1559,7 @@ def execute_device_command(store: RadarStore, coord: BLECoordinator, mac: str, a
                 "silabs_light_brightness",
                 "silabs_light_color",
                 "silabs_light_temp",
+                "silabs_light_warm_white",
             ):
                 target_uuid = SILABS_LIGHT_STATE_UUID
                 for svc in client.services:
@@ -1507,6 +1571,17 @@ def execute_device_command(store: RadarStore, coord: BLECoordinator, mac: str, a
                 if action == "silabs_light_read":
                     raw = bytes(await client.read_gatt_char(target_uuid))
                     return {"ok": True, "action": action, "uuid": target_uuid, "value": _format_gatt_value(raw)}
+                if action == "silabs_light_warm_white":
+                    kelvin = int(params.get("kelvin", 2700))
+                    bri = int(params.get("brightness", 100))
+                    trans = int(params.get("transition", 4))
+                    await client.write_gatt_char(target_uuid, _fancylink_power(True), response=True)
+                    await asyncio.sleep(0.25)
+                    await client.write_gatt_char(target_uuid, _fancylink_brightness(bri, trans=2), response=True)
+                    await asyncio.sleep(0.3)
+                    pkt = _fancylink_temp(kelvin, trans=trans)
+                    await client.write_gatt_char(target_uuid, pkt, response=True)
+                    return {"ok": True, "action": action, "kelvin": kelvin, "brightness": bri, "uuid": target_uuid, "sent_hex": pkt.hex()}
                 if action == "silabs_light_on":
                     pkt = _fancylink_power(True)
                 elif action == "silabs_light_off":
@@ -1515,10 +1590,10 @@ def execute_device_command(store: RadarStore, coord: BLECoordinator, mac: str, a
                     pct = int(params.get("brightness", 100))
                     pkt = _fancylink_brightness(pct, trans=int(params.get("transition", 4)))
                 elif action == "silabs_light_temp":
-                    kelvin = int(params.get("kelvin", 3000))
+                    kelvin = int(params.get("kelvin", 2700))
                     pkt = _fancylink_temp(kelvin, trans=int(params.get("transition", 4)))
                 else:
-                    hex_col = str(params.get("color", "#ff0000")).lstrip("#")
+                    hex_col = str(params.get("color", "#ffd4a3")).lstrip("#")
                     r, g, b = int(hex_col[0:2], 16), int(hex_col[2:4], 16), int(hex_col[4:6], 16)
                     xu, yu = _rgb_to_cie_xy_u16(r, g, b)
                     pkt = _fancylink_color_xy(xu, yu, trans=int(params.get("transition", 4)))

@@ -34,7 +34,16 @@ SWITCHBOT_WRITE_UUID = "cba20002-224d-11e6-9fb8-0002a5d5c51b"
 GOVEE_WRITE_UUID = "00010203-0405-0607-0809-0a0b0c0d2b11"
 SILABS_LIGHT_SVC_UUID = "bae55b96-7d19-458d-970c-50613d801bc9"
 SILABS_LIGHT_STATE_UUID = "76e137ac-b15f-49d7-9c4c-e278e6492ad9"
+HATCH_CTRL_SVC_UUID = "02240001-5efd-47eb-9c1a-de53f7a2b232"
+HATCH_WRITE_UUID = "02240002-5efd-47eb-9c1a-de53f7a2b232"
+HATCH_FEEDBACK_UUID = "02260002-5efd-47eb-9c1a-de53f7a2b232"
 IMMEDIATE_ALERT_UUID = "00002a06-0000-1000-8000-00805f9b34fb"
+
+HATCH_SOUNDS: dict[int, str] = {
+    0: "None", 2: "Stream", 3: "Pink Noise", 4: "Dryer", 5: "Ocean",
+    6: "Wind", 7: "Rain", 9: "Bird", 10: "Crickets", 11: "Brahms",
+    13: "Twinkle", 14: "Rock-a-bye",
+}
 
 XMAS_PALETTE_XY: list[tuple[str, int, int]] = [
     ("Christmas Red",   44236, 20644),
@@ -131,8 +140,27 @@ def _fancylink_color_xy(x_u16: int, y_u16: int, trans: int = 10, ctrl: int = 0x0
 
 
 def _fancylink_temp(kelvin: int, trans: int = 4, ctrl: int = 0x03) -> bytes:
+    """Zigbee ZCL Color Control (0x0300) MoveToColorTemperature (0x0A) in mireds (1,000,000 / K)."""
     k = max(2000, min(6500, int(kelvin)))
-    return bytes([ctrl, 0x00, 0x03, 0x0A]) + k.to_bytes(2, "little") + max(0, min(65535, int(trans))).to_bytes(2, "little")
+    mired = max(153, min(500, round(1_000_000 / k)))
+    return bytes([ctrl, 0x00, 0x03, 0x0A]) + mired.to_bytes(2, "little") + max(0, min(65535, int(trans))).to_bytes(2, "little")
+
+
+def _decode_hatch_feedback(raw: bytes) -> dict[str, Any]:
+    out: dict[str, Any] = {"hex": raw.hex(), "len": len(raw)}
+    if len(raw) >= 15 and raw[5] == ord("C") and raw[10] == ord("S") and raw[13] == ord("P"):
+        r, g, b, bri = raw[6], raw[7], raw[8], raw[9]
+        snd, vol = raw[11], raw[12]
+        powered = not bool(raw[14] & 0x01)
+        out.update({
+            "power": "on" if powered else "off",
+            "color_hex": f"#{r:02x}{g:02x}{b:02x}",
+            "brightness_pct": round(bri * 100 / 255),
+            "sound_id": snd,
+            "sound": HATCH_SOUNDS.get(snd, f"Track {snd}"),
+            "volume_pct": round(vol * 100 / 255),
+        })
+    return out
 
 
 class SatelliteAgent:
@@ -431,6 +459,8 @@ class SatelliteAgent:
                     su = svc.uuid.lower()
                     if su == SILABS_LIGHT_SVC_UUID:
                         detected_profile = detected_profile or "silabs_light"
+                    elif su == HATCH_CTRL_SVC_UUID:
+                        detected_profile = detected_profile or "hatch"
                     elif su.startswith("00001802-"):
                         detected_profile = detected_profile or "immediate_alert"
                     chars = []
@@ -507,7 +537,18 @@ class SatelliteAgent:
             self.stop_effect(mac)
 
         async def _run():
-            async with _make_bleak_client(mac, self.adapter, timeout=10.0) as client:
+            target: Any = mac
+            try:
+                try:
+                    found = await BleakScanner.find_device_by_address(mac, timeout=4.0, bluez={"adapter": self.adapter})
+                except TypeError:
+                    found = await BleakScanner.find_device_by_address(mac, timeout=4.0, adapter=self.adapter)
+                if found is not None:
+                    target = found
+                    await asyncio.sleep(0.3)
+            except Exception:
+                pass
+            async with _make_bleak_client(target, self.adapter, timeout=10.0) as client:
                 if action in ("switchbot_press", "switchbot_on", "switchbot_off"):
                     cmd_map = {
                         "switchbot_press": bytes([0x57, 0x01, 0x00]),
@@ -517,6 +558,26 @@ class SatelliteAgent:
                     data = cmd_map[action]
                     await client.write_gatt_char(SWITCHBOT_WRITE_UUID, data, response=False)
                     return {"ok": True, "node": self.node, "action": action, "uuid": SWITCHBOT_WRITE_UUID, "sent_hex": data.hex()}
+                if action in ("hatch_read", "hatch_on", "hatch_off", "hatch_color", "hatch_sound", "hatch_volume"):
+                    if action == "hatch_read":
+                        raw = bytes(await client.read_gatt_char(HATCH_FEEDBACK_UUID))
+                        return {"ok": True, "node": self.node, "action": action, "state": _decode_hatch_feedback(raw)}
+                    if action == "hatch_on":
+                        pkt = b"SI\x01"
+                    elif action == "hatch_off":
+                        pkt = b"SI\x00"
+                    elif action == "hatch_sound":
+                        trk = max(0, min(14, int(params.get("sound", 0))))
+                        pkt = b"SN" + bytes([trk])
+                    elif action == "hatch_volume":
+                        pct = max(0, min(100, int(params.get("volume", 30))))
+                        pkt = b"SV" + bytes([round(pct * 255 / 100)])
+                    else:
+                        hx = str(params.get("color", "#ff9944")).lstrip("#")
+                        bri_pct = max(0, min(100, int(params.get("brightness", 50))))
+                        pkt = b"SC" + bytes([int(hx[0:2], 16), int(hx[2:4], 16), int(hx[4:6], 16), round(bri_pct * 255 / 100)])
+                    await client.write_gatt_char(HATCH_WRITE_UUID, pkt, response=True)
+                    return {"ok": True, "node": self.node, "action": action, "uuid": HATCH_WRITE_UUID, "sent_hex": pkt.hex()}
                 if action in ("govee_on", "govee_off", "govee_brightness", "govee_color"):
                     if action == "govee_on":
                         pkt = _govee_packet(0x01, bytes([0x01]))
@@ -530,10 +591,21 @@ class SatelliteAgent:
                         pkt = _govee_packet(0x05, bytes([0x02, int(hx[0:2], 16), int(hx[2:4], 16), int(hx[4:6], 16)]))
                     await client.write_gatt_char(GOVEE_WRITE_UUID, pkt, response=False)
                     return {"ok": True, "node": self.node, "action": action, "uuid": GOVEE_WRITE_UUID, "sent_hex": pkt.hex()}
-                if action in ("silabs_light_on", "silabs_light_off", "silabs_light_read", "silabs_light_brightness", "silabs_light_color", "silabs_light_temp"):
+                if action in ("silabs_light_on", "silabs_light_off", "silabs_light_read", "silabs_light_brightness", "silabs_light_color", "silabs_light_temp", "silabs_light_warm_white"):
                     if action == "silabs_light_read":
                         raw = bytes(await client.read_gatt_char(SILABS_LIGHT_STATE_UUID))
                         return {"ok": True, "node": self.node, "action": action, "uuid": SILABS_LIGHT_STATE_UUID, "value": _format_gatt_value(raw)}
+                    if action == "silabs_light_warm_white":
+                        kelvin = int(params.get("kelvin", 2700))
+                        bri = int(params.get("brightness", 100))
+                        trans = int(params.get("transition", 4))
+                        await client.write_gatt_char(SILABS_LIGHT_STATE_UUID, _fancylink_power(True), response=True)
+                        await asyncio.sleep(0.25)
+                        await client.write_gatt_char(SILABS_LIGHT_STATE_UUID, _fancylink_brightness(bri, trans=2), response=True)
+                        await asyncio.sleep(0.3)
+                        pkt = _fancylink_temp(kelvin, trans=trans)
+                        await client.write_gatt_char(SILABS_LIGHT_STATE_UUID, pkt, response=True)
+                        return {"ok": True, "node": self.node, "action": action, "kelvin": kelvin, "brightness": bri, "uuid": SILABS_LIGHT_STATE_UUID, "sent_hex": pkt.hex()}
                     if action == "silabs_light_on":
                         pkt = _fancylink_power(True)
                     elif action == "silabs_light_off":
@@ -541,9 +613,9 @@ class SatelliteAgent:
                     elif action == "silabs_light_brightness":
                         pkt = _fancylink_brightness(int(params.get("brightness", 100)), trans=int(params.get("transition", 4)))
                     elif action == "silabs_light_temp":
-                        pkt = _fancylink_temp(int(params.get("kelvin", 3000)), trans=int(params.get("transition", 4)))
+                        pkt = _fancylink_temp(int(params.get("kelvin", 2700)), trans=int(params.get("transition", 4)))
                     else:
-                        hx = str(params.get("color", "#ff0000")).lstrip("#")
+                        hx = str(params.get("color", "#ffd4a3")).lstrip("#")
                         xu, yu = _rgb_to_cie_xy_u16(int(hx[0:2], 16), int(hx[2:4], 16), int(hx[4:6], 16))
                         pkt = _fancylink_color_xy(xu, yu, trans=int(params.get("transition", 4)))
                     await client.write_gatt_char(SILABS_LIGHT_STATE_UUID, pkt, response=True)
