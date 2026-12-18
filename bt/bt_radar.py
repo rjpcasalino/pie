@@ -18,6 +18,7 @@ import subprocess
 import threading
 import time
 import urllib.parse
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -39,6 +40,8 @@ logging.basicConfig(
 )
 log = logging.getLogger("bt-radar")
 
+LOCAL_NODE = os.environ.get("BT_RADAR_NODE", "bt")
+LOCAL_LOCATION = os.environ.get("BT_RADAR_LOCATION", "2nd Floor")
 DATA_DIR = Path(os.environ.get("BT_RADAR_DATA_DIR", "/var/lib/bt-radar"))
 DB_PATH = DATA_DIR / "bt_radar.db"
 EFFECTS_PATH = DATA_DIR / "effects.json"
@@ -504,11 +507,13 @@ class BLECoordinator:
                     interval = max(0.8, float(cfg.get("interval", 2.5)))
                     trans = int(cfg.get("transition", 10))
                     phase = int(cfg.get("phase", 0))
-                    cname, cx, cy = XMAS_PALETTE_XY[(global_step + phase) % len(XMAS_PALETTE_XY)]
+                    slot = int(time.time() / interval) + phase
+                    cname, cx, cy = XMAS_PALETTE_XY[slot % len(XMAS_PALETTE_XY)]
                     pkt = _fancylink_color_xy(cx, cy, trans=trans)
                     try:
                         await cl.write_gatt_char(SILABS_LIGHT_STATE_UUID, pkt, response=True)
                         cfg["connected"] = True
+                        cfg["node"] = LOCAL_NODE
                         cfg["current_color"] = cname
                         cfg["steps"] = cfg.get("steps", 0) + 1
                         cfg["last_step_ts"] = time.time()
@@ -520,9 +525,11 @@ class BLECoordinator:
                         await _close_client(m)
                 global_step += 1
 
-                # Sleep in short slices so stop/start reacts immediately
+                # Align to wall-clock ticks so multi-floor lights stay in rhythm
+                next_tick = (int(time.time() / interval) + 1) * interval
+                wait_s = max(0.5, min(interval + 0.5, next_tick - time.time()))
                 slept = 0.0
-                while slept < interval:
+                while slept < wait_s:
                     if not self.active_effects or (self._effects_dirty and self._effects_dirty.is_set()):
                         break
                     await asyncio.sleep(0.25)
@@ -709,6 +716,7 @@ class RadarStore:
         self.ble_packets = 0
         self.classic_sweeps = 0
         self.adapters: list[dict[str, Any]] = []
+        self.satellites: dict[str, dict[str, Any]] = {}
         self.ble_hci: str | None = None
         self.classic_hci: str | None = None
         self.classic_idx: int | None = None
@@ -798,12 +806,16 @@ class RadarStore:
         device_type: str,
         details: dict[str, Any],
         tx_power: int | None = None,
+        node: str = LOCAL_NODE,
     ) -> None:
         now = time.time()
         mac = mac.upper()
         with self.lock:
             existing = self.devices.get(mac)
             if existing is None:
+                det0 = dict(details)
+                if rssi is not None:
+                    det0["nodes"] = {node: {"rssi": int(rssi), "ts": now}}
                 existing = {
                     "mac": mac,
                     "transport": transport,
@@ -812,7 +824,7 @@ class RadarStore:
                     "vendor": vendor or "",
                     "category": category or "Unknown",
                     "device_type": device_type or "",
-                    "details": dict(details),
+                    "details": det0,
                     "rssi_last": rssi,
                     "rssi_min": rssi,
                     "rssi_max": rssi,
@@ -842,7 +854,10 @@ class RadarStore:
                 if device_type and (not existing["device_type"] or len(device_type) > len(existing["device_type"])):
                     existing["device_type"] = device_type
                 merged = dict(existing.get("details") or {})
+                nodes_map = dict(merged.get("nodes") or {})
                 for k, v in details.items():
+                    if k == "nodes":
+                        continue
                     if k in ("protocols", "services") and isinstance(v, list):
                         prev = merged.get(k) or []
                         merged[k] = sorted(set(prev) | set(v))
@@ -851,9 +866,19 @@ class RadarStore:
                             merged[k] = v
                     else:
                         merged[k] = v
+                if rssi is not None:
+                    nodes_map[node] = {"rssi": int(rssi), "ts": now}
+                merged["nodes"] = nodes_map
                 existing["details"] = merged
                 if rssi is not None:
-                    existing["rssi_last"] = rssi
+                    # Keep strongest recent RSSI across all active nodes so distant satellites don't degrade signal
+                    recent_rssis = [
+                        int(info["rssi"])
+                        for info in nodes_map.values()
+                        if info.get("rssi") is not None and (now - float(info.get("ts", 0))) <= 120.0
+                    ]
+                    best_rssi = max(recent_rssis) if recent_rssis else int(rssi)
+                    existing["rssi_last"] = best_rssi
                     existing["rssi_min"] = rssi if existing["rssi_min"] is None else min(existing["rssi_min"], rssi)
                     existing["rssi_max"] = rssi if existing["rssi_max"] is None else max(existing["rssi_max"], rssi)
                     existing["rssi_sum"] = float(existing.get("rssi_sum", 0.0)) + rssi
@@ -866,7 +891,66 @@ class RadarStore:
             self.dirty.add(mac)
             if rssi is not None and (now - self.last_rssi_log.get(mac, 0.0)) >= 30.0:
                 self.last_rssi_log[mac] = now
-                self.pending_rssi.append((mac, now, int(rssi)))
+                self.pending_rssi.append((mac, now, int(existing["rssi_last"] or rssi)))
+
+    def ingest_satellite(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Ingest batched BLE advertisements + heartbeat from a remote bt-satellite node."""
+        now = time.time()
+        node = str(payload.get("node") or "").strip()
+        if not node or node == LOCAL_NODE:
+            return {"ok": False, "error": "Invalid satellite node name"}
+        with self.lock:
+            self.satellites[node] = {
+                "node": node,
+                "location": str(payload.get("location") or node),
+                "api_url": str(payload.get("api_url") or f"http://{node}.home.arpa:8081").rstrip("/"),
+                "adapter": str(payload.get("adapter") or "hci0"),
+                "ble_packets": int(payload.get("ble_packets") or 0),
+                "scanning": bool(payload.get("scanning", True)),
+                "active_effects": dict(payload.get("active_effects") or {}),
+                "last_seen": now,
+            }
+        count = 0
+        for s in payload.get("sightings") or []:
+            mac = str(s.get("mac") or "").upper()
+            if not mac:
+                continue
+            mfg_data: dict[int, bytes] = {}
+            for k, v in (s.get("manufacturer_data") or {}).items():
+                try:
+                    mfg_data[int(k)] = bytes.fromhex(v)
+                except Exception:
+                    pass
+            svc_data: dict[str, bytes] = {}
+            for k, v in (s.get("service_data") or {}).items():
+                try:
+                    svc_data[k] = bytes.fromhex(v)
+                except Exception:
+                    pass
+            decoded = decode_ble_advertisement(
+                mac=mac,
+                local_name=s.get("name"),
+                manufacturer_data=mfg_data,
+                service_data=svc_data,
+                service_uuids=s.get("service_uuids") or [],
+                tx_power=s.get("tx_power"),
+                addr_type_raw=s.get("addr_type_raw"),
+            )
+            self.record_sighting(
+                mac=mac,
+                transport="BLE",
+                rssi=s.get("rssi"),
+                name=s.get("name"),
+                addr_type=decoded["addr_type"],
+                vendor=decoded["vendor"],
+                category=decoded["category"],
+                device_type=decoded["device_type"],
+                details=decoded["details"],
+                tx_power=s.get("tx_power"),
+                node=node,
+            )
+            count += 1
+        return {"ok": True, "node": node, "ingested": count}
 
     def update_meta(self, mac: str, label: str | None = None, pinned: bool | None = None, hidden: bool | None = None) -> dict[str, Any] | None:
         mac = mac.upper()
@@ -997,6 +1081,17 @@ class RadarStore:
         out["connectable"] = bool(det.get("connectable"))
         out["probed"] = bool(det.get("probed"))
         out["writable_count"] = int(det.get("writable_count") or 0)
+        nodes = det.get("nodes") or {}
+        out["nodes"] = nodes
+        best_node = LOCAL_NODE
+        if nodes:
+            now = time.time()
+            recent = [(n, info) for n, info in nodes.items() if (now - float(info.get("ts", 0))) <= 300.0 and info.get("rssi") is not None]
+            if recent:
+                best_node = max(recent, key=lambda item: (int(item[1]["rssi"]), item[0] == LOCAL_NODE))[0]
+            else:
+                best_node = max(nodes.items(), key=lambda item: float(item[1].get("ts", 0)))[0]
+        out["best_node"] = best_node
         return out
 
     def list_devices(
@@ -1007,6 +1102,7 @@ class RadarStore:
         hide_rpa: bool = False,
         controllable_only: bool = False,
         limit: int = 500,
+        node: str | None = None,
     ) -> list[dict[str, Any]]:
         now = time.time()
         with self.lock:
@@ -1024,7 +1120,12 @@ class RadarStore:
                     continue
                 if hide_rpa and d["addr_type"] == "Rotating RPA" and not d["name"] and not d["label"] and d["category"] != "Tracker":
                     continue
-                out.append(self._serialize_device(d))
+                ser = self._serialize_device(d)
+                if node:
+                    n_map = ser.get("nodes") or {}
+                    if node not in n_map and ser.get("best_node") != node:
+                        continue
+                out.append(ser)
             out.sort(key=lambda x: (not x["pinned"], -(x["rssi_last"] if x["rssi_last"] is not None else -999), -x["last_seen"]))
             return out[:limit]
 
@@ -1459,6 +1560,114 @@ def gatt_write_char(store: RadarStore, coord: BLECoordinator, mac: str, uuid: st
         return {"ok": False, "mac": mac, "uuid": uuid, "error": repr(e) if not str(e) else str(e)}
 
 
+def _merged_active_effects(store: RadarStore, coord: BLECoordinator) -> dict[str, dict[str, Any]]:
+    now = time.time()
+    out: dict[str, dict[str, Any]] = {}
+    for m, eff in coord.active_effects.items():
+        e = dict(eff)
+        e.setdefault("node", LOCAL_NODE)
+        out[m] = e
+    with store.lock:
+        for sat in store.satellites.values():
+            if (now - float(sat.get("last_seen", 0))) > 45.0:
+                continue
+            for m, eff in (sat.get("active_effects") or {}).items():
+                e = dict(eff)
+                e.setdefault("node", sat["node"])
+                out[m.upper()] = e
+    return out
+
+
+def _mesh_nodes_summary(store: RadarStore, coord: BLECoordinator) -> list[dict[str, Any]]:
+    now = time.time()
+    nodes = [{
+        "node": LOCAL_NODE,
+        "location": LOCAL_LOCATION,
+        "role": "hub",
+        "online": True,
+        "adapter": store.ble_hci or "none",
+        "ble_packets": store.ble_packets,
+        "scanning": not coord._has_connected_effect(),
+        "active_effects_count": len(coord.active_effects),
+        "last_seen": now,
+    }]
+    with store.lock:
+        for sat in sorted(store.satellites.values(), key=lambda x: x["node"]):
+            online = (now - float(sat.get("last_seen", 0))) <= 30.0
+            nodes.append({
+                "node": sat["node"],
+                "location": sat.get("location") or sat["node"],
+                "role": "satellite",
+                "online": online,
+                "adapter": sat.get("adapter") or "hci0",
+                "api_url": sat.get("api_url") or "",
+                "ble_packets": int(sat.get("ble_packets") or 0),
+                "scanning": bool(sat.get("scanning", True)) if online else False,
+                "active_effects_count": len(sat.get("active_effects") or {}) if online else 0,
+                "last_seen": sat.get("last_seen"),
+            })
+    return nodes
+
+
+def _select_target_satellite(store: RadarStore, coord: BLECoordinator, mac: str, requested_node: str | None = None) -> dict[str, Any] | None:
+    """Return remote satellite dict if operation for mac should be proxied, else None for local bt."""
+    mac = mac.upper()
+    now = time.time()
+    with store.lock:
+        online_sats = {
+            n: s for n, s in store.satellites.items()
+            if (now - float(s.get("last_seen", 0))) <= 45.0
+        }
+        if requested_node:
+            if requested_node == LOCAL_NODE:
+                return None
+            return online_sats.get(requested_node)
+
+        # If an online satellite currently owns an active effect on this MAC, route there
+        for n, s in online_sats.items():
+            if mac in {k.upper() for k in (s.get("active_effects") or {}).keys()}:
+                return s
+        if mac in coord.active_effects:
+            return None
+
+        # Pick strongest recent RSSI among online nodes (local bt vs satellites)
+        d = store.devices.get(mac)
+        if not d:
+            return None
+        nodes_map = (d.get("details") or {}).get("nodes") or {}
+        candidates: list[tuple[int, int, str]] = []
+        for n, info in nodes_map.items():
+            if info.get("rssi") is None:
+                continue
+            age = now - float(info.get("ts", 0))
+            if age > 300.0:
+                continue
+            if n == LOCAL_NODE or n in online_sats:
+                candidates.append((int(info["rssi"]), 1 if n == LOCAL_NODE else 0, n))
+        if not candidates:
+            return None
+        best_n = max(candidates)[2]
+        return None if best_n == LOCAL_NODE else online_sats.get(best_n)
+
+
+def _proxy_satellite_post(sat: dict[str, Any], path: str, body: dict[str, Any], timeout: float = 35.0) -> dict[str, Any]:
+    url = f"{sat['api_url'].rstrip('/')}{path}"
+    try:
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(body).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode() or "{}")
+            if isinstance(data, dict):
+                data.setdefault("routed_node", sat["node"])
+            return data
+    except Exception as e:
+        return {"ok": False, "routed_node": sat["node"], "error": f"Satellite {sat['node']} proxy error: {e}"}
+
+
 def make_handler(store: RadarStore, coord: BLECoordinator):
     index_bytes = (WEB_DIR / "index.html").read_bytes()
 
@@ -1484,7 +1693,8 @@ def make_handler(store: RadarStore, coord: BLECoordinator):
                 return
             if path == "/api/stats":
                 st = store.get_stats()
-                st["active_effects"] = coord.active_effects
+                st["nodes"] = _mesh_nodes_summary(store, coord)
+                st["active_effects"] = _merged_active_effects(store, coord)
                 self._send_json(st)
                 return
             if path == "/api/devices":
@@ -1493,11 +1703,13 @@ def make_handler(store: RadarStore, coord: BLECoordinator):
                 controllable_only = qs.get("controllable", ["0"])[0] == "1"
                 category = qs.get("category", [None])[0]
                 transport = qs.get("transport", [None])[0]
+                node_filter = qs.get("node", [None])[0]
                 limit = int(qs.get("limit", ["500"])[0])
-                devs = store.list_devices(active_only, category, transport, hide_rpa, controllable_only, limit)
+                devs = store.list_devices(active_only, category, transport, hide_rpa, controllable_only, limit, node=node_filter)
+                all_effs = _merged_active_effects(store, coord)
                 for d in devs:
-                    if d["mac"] in coord.active_effects:
-                        d["active_effect"] = coord.active_effects[d["mac"]]
+                    if d["mac"] in all_effs:
+                        d["active_effect"] = all_effs[d["mac"]]
                 self._send_json(devs)
                 return
             if path.startswith("/api/device/"):
@@ -1506,8 +1718,9 @@ def make_handler(store: RadarStore, coord: BLECoordinator):
                 if not detail:
                     self._send_json({"error": "not found"}, 404)
                 else:
-                    if detail["device"]["mac"] in coord.active_effects:
-                        detail["device"]["active_effect"] = coord.active_effects[detail["device"]["mac"]]
+                    all_effs = _merged_active_effects(store, coord)
+                    if detail["device"]["mac"] in all_effs:
+                        detail["device"]["active_effect"] = all_effs[detail["device"]["mac"]]
                     self._send_json(detail)
                 return
             if path == "/api/export.csv":
@@ -1538,6 +1751,10 @@ def make_handler(store: RadarStore, coord: BLECoordinator):
             except Exception:
                 body = {}
 
+            if path == "/api/ingest":
+                res = store.ingest_satellite(body)
+                self._send_json(res)
+                return
             if path == "/api/probe-batch":
                 limit = max(1, min(12, int(body.get("limit", 6))))
                 res = probe_batch_connectable(store, coord, limit=limit)
@@ -1558,28 +1775,50 @@ def make_handler(store: RadarStore, coord: BLECoordinator):
                 return
             if path.startswith("/api/probe/"):
                 mac = urllib.parse.unquote(path[len("/api/probe/"):]).strip("/")
-                res = probe_device(store, coord, mac)
+                sat = _select_target_satellite(store, coord, mac, body.get("node"))
+                if sat:
+                    res = _proxy_satellite_post(sat, f"/probe/{urllib.parse.quote(mac)}", body, timeout=35.0)
+                    if res.get("ok"):
+                        store.save_probe(mac, res)
+                else:
+                    res = probe_device(store, coord, mac)
+                    res.setdefault("routed_node", LOCAL_NODE)
                 self._send_json(res)
                 return
             if path.startswith("/api/command/"):
                 mac = urllib.parse.unquote(path[len("/api/command/"):]).strip("/")
                 action = str(body.get("action", ""))
-                res = execute_device_command(store, coord, mac, action, body)
+                sat = _select_target_satellite(store, coord, mac, body.get("node"))
+                if sat:
+                    res = _proxy_satellite_post(sat, f"/command/{urllib.parse.quote(mac)}", body, timeout=30.0)
+                else:
+                    res = execute_device_command(store, coord, mac, action, body)
+                    res.setdefault("routed_node", LOCAL_NODE)
                 self._send_json(res)
                 return
             if path.startswith("/api/gatt/") and path.endswith("/read"):
                 mac = urllib.parse.unquote(path[len("/api/gatt/") : -len("/read")]).strip("/")
-                res = gatt_read_char(store, coord, mac, str(body.get("uuid", "")))
+                sat = _select_target_satellite(store, coord, mac, body.get("node"))
+                if sat:
+                    res = _proxy_satellite_post(sat, f"/gatt/{urllib.parse.quote(mac)}/read", body, timeout=30.0)
+                else:
+                    res = gatt_read_char(store, coord, mac, str(body.get("uuid", "")))
+                    res.setdefault("routed_node", LOCAL_NODE)
                 self._send_json(res)
                 return
             if path.startswith("/api/gatt/") and path.endswith("/write"):
                 mac = urllib.parse.unquote(path[len("/api/gatt/") : -len("/write")]).strip("/")
-                res = gatt_write_char(
-                    store, coord, mac,
-                    str(body.get("uuid", "")),
-                    str(body.get("hex", "")),
-                    bool(body.get("response", False)),
-                )
+                sat = _select_target_satellite(store, coord, mac, body.get("node"))
+                if sat:
+                    res = _proxy_satellite_post(sat, f"/gatt/{urllib.parse.quote(mac)}/write", body, timeout=30.0)
+                else:
+                    res = gatt_write_char(
+                        store, coord, mac,
+                        str(body.get("uuid", "")),
+                        str(body.get("hex", "")),
+                        bool(body.get("response", False)),
+                    )
+                    res.setdefault("routed_node", LOCAL_NODE)
                 self._send_json(res)
                 return
             self._send_json({"error": "not found"}, 404)

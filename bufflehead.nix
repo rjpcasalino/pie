@@ -39,7 +39,7 @@
   '';
   networking.nameservers = [ "192.168.12.80" "127.0.0.1" ];
   networking.enableIPv6 = true;
-  networking.firewall.allowedTCPPorts = [ 53 80 443 2283 7211 8085 8086 34400 ];
+  networking.firewall.allowedTCPPorts = [ 53 80 443 2283 7211 8081 8085 8086 34400 ];
   networking.firewall.allowedUDPPorts = [ 53 5353 ];
   networking.firewall.enable = true;
   security.pki.certificateFiles = [ ./certs/rock-ca.crt ];
@@ -1596,19 +1596,36 @@
     };
   };
 
-  ## OFFICE FANCYLINK LED STICK (DC:8E:95:83:27:BF) — ENDLESS XMAS COLOR CYCLE OVER ONBOARD INTEL BT (hci0)
-  systemd.services.fancylink-xmas = let
+  ## OFFICE BLUETOOTH SATELLITE (bufflehead -> bt.home.arpa) + OFFICE FANCYLINK XMAS SHOW
+  systemd.services.bt-satellite = let
     py = pkgs.python3.withPackages (ps: [ ps.bleak ]);
+    seedScript = pkgs.writeShellScript "bt-satellite-seed" ''
+      mkdir -p /var/lib/bt-satellite
+      if [ ! -f /var/lib/bt-satellite/effects.json ]; then
+        cat > /var/lib/bt-satellite/effects.json <<'EOF'
+{
+  "DC:8E:95:83:27:BF": {
+    "effect": "xmas",
+    "interval": 2.5,
+    "transition": 10,
+    "phase": 1
+  }
+}
+EOF
+      fi
+      sleep 2
+    '';
   in {
-    description = "FancyLink Office Stick Light (DC:8E:95:83:27:BF) Endless Christmas Color Cycle";
+    description = "Bluetooth Radar Satellite Agent (Office -> bt.home.arpa)";
     wantedBy = [ "multi-user.target" ];
-    after = [ "bluetooth.service" ];
-    wants = [ "bluetooth.service" ];
+    after = [ "network-online.target" "bluetooth.service" ];
+    wants = [ "network-online.target" "bluetooth.service" ];
     serviceConfig = {
-      ExecStartPre = "${pkgs.coreutils}/bin/sleep 3";
-      ExecStart = "${py}/bin/python3 ${./bt/fancylink_xmas.py} --mac DC:8E:95:83:27:BF --adapter hci0 --interval 2.5 --transition 10 --phase 1";
+      ExecStartPre = "${seedScript}";
+      ExecStart = "${py}/bin/python3 ${./bt/bt_satellite.py} --node bufflehead --location Office --adapter hci0 --hub http://bt.home.arpa:8080 --port 8081 --data-dir /var/lib/bt-satellite";
       Restart = "always";
       RestartSec = 5;
+      MemoryMax = "128M";
     };
   };
 

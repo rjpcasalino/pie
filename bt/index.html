@@ -201,6 +201,9 @@
       <button class="btn-accent" id="batchBtn" onclick="runBatchIdentify()">Auto-Identify Nearby</button>
       <label class="toggle"><input type="checkbox" id="hideRpa" /> Hide unnamed RPAs</label>
       <input type="search" id="search" placeholder="Search MAC, name, vendor..." />
+      <select id="nodeFilter" onchange="renderTable()">
+        <option value="">All Nodes</option>
+      </select>
       <select id="sortBy">
         <option value="rssi">Sort: Strongest RSSI</option>
         <option value="last_seen">Sort: Recently Seen</option>
@@ -311,11 +314,28 @@ function showToast(msg) {
 
 function renderStats(st) {
   const ad = document.getElementById('adapters');
-  ad.innerHTML = (st.adapters || []).map(a => `
-    <span class="chip ${a.up ? 'ok' : 'warn'}">
-      <b>${esc(a.hci)}</b> ${esc(a.role)} · ${esc(a.chip)} (${esc(a.bt_ver)})
-    </span>
-  `).join('');
+  const meshNodes = st.nodes || [];
+  if (meshNodes.length) {
+    ad.innerHTML = meshNodes.map(n => `
+      <span class="chip ${n.online ? 'ok' : 'warn'}" title="${esc(n.role)} · ${esc(n.adapter)} · ${n.ble_packets} pkts">
+        <b>📡 ${esc(n.node)}</b> (${esc(n.location)}) · ${n.online ? (n.active_effects_count ? '🎄 ' + n.active_effects_count + ' show' : (n.scanning ? n.ble_packets + ' pkts' : 'paused')) : 'offline'}
+      </span>
+    `).join('');
+    const nf = document.getElementById('nodeFilter');
+    if (nf) {
+      const prev = nf.value;
+      const opts = ['<option value="">All Nodes (' + meshNodes.filter(n => n.online).length + ' online)</option>']
+        .concat(meshNodes.map(n => `<option value="${esc(n.node)}">${esc(n.node)} (${esc(n.location)})</option>`));
+      nf.innerHTML = opts.join('');
+      nf.value = prev;
+    }
+  } else {
+    ad.innerHTML = (st.adapters || []).map(a => `
+      <span class="chip ${a.up ? 'ok' : 'warn'}">
+        <b>${esc(a.hci)}</b> ${esc(a.role)} · ${esc(a.chip)} (${esc(a.bt_ver)})
+      </span>
+    `).join('');
+  }
 
   document.getElementById('stats').innerHTML = `
     <div class="card active"><div class="k">Active Now (&lt;2m)</div><div class="v">${st.active_2m}</div></div>
@@ -331,20 +351,26 @@ function renderStats(st) {
 function renderTable() {
   const q = document.getElementById('search').value.trim().toLowerCase();
   const hideRpa = document.getElementById('hideRpa').checked;
+  const nodeFilter = (document.getElementById('nodeFilter') || {}).value || '';
   const sortBy = document.getElementById('sortBy').value;
   const now = Date.now()/1000;
 
   let list = devices.filter(d => {
     if (d.hidden) return false;
-    if (currentFilter === 'active' && (now - d.last_seen) > 120) return false;
+    if (currentFilter === 'active' && (now - d.last_seen) > 120 && !d.active_effect) return false;
     if (currentFilter === 'controllable' && !d.controllable_profile) return false;
     if (currentFilter === 'named' && !d.name && !d.label) return false;
     if (currentFilter === 'Classic' && d.transport !== 'Classic' && d.transport !== 'Dual') return false;
     if (currentFilter === 'Audio' && d.category !== 'Audio' && d.category !== 'TV/Media') return false;
     if (['Tracker','Sensor','Smart Home'].includes(currentFilter) && d.category !== currentFilter) return false;
     if (hideRpa && d.addr_type === 'Rotating RPA' && !d.name && !d.label && d.category !== 'Tracker') return false;
+    if (nodeFilter) {
+      const nmap = d.nodes || {};
+      const effNode = d.active_effect && d.active_effect.node;
+      if (!(nodeFilter in nmap) && d.best_node !== nodeFilter && effNode !== nodeFilter) return false;
+    }
     if (q) {
-      const hay = [d.mac, d.name, d.label, d.vendor, d.category, d.device_type, d.controllable_profile, summarizeDetails(d)].join(' ').toLowerCase();
+      const hay = [d.mac, d.name, d.label, d.vendor, d.category, d.device_type, d.controllable_profile, d.best_node, summarizeDetails(d)].join(' ').toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -372,12 +398,15 @@ function renderTable() {
     const sub = [d.label && d.name ? d.name : null, d.vendor || null].filter(Boolean).join(' · ');
     const r = d.rssi_last;
     const ctrl = ctrlLabel(d);
+    const nodeName = (d.active_effect && d.active_effect.node) || d.best_node || 'bt';
+    const effBadge = d.active_effect && d.active_effect.effect === 'xmas'
+      ? `<br/><span class="badge b-ctrl">🎄 ${esc(d.active_effect.current_color || 'Xmas')}</span>` : '';
     return `<tr class="row ${stale}" onclick="openDrawer('${esc(d.mac)}')">
       <td>
         <div class="rssi-box">
           <div class="bar-bg"><div class="bar-fg" style="width:${rssiPct(r)}%;background:${rssiColor(r)}"></div></div>
           <span class="mono">${r != null ? r + ' dBm' : '--'}</span>
-          <span class="sub">${esc(d.proximity)}</span>
+          <span class="badge b-cat" title="Nearest Bluetooth Node">📡 ${esc(nodeName)}</span>
         </div>
       </td>
       <td>
@@ -391,6 +420,7 @@ function renderTable() {
       <td>
         <span class="badge ${trClass}">${esc(d.transport)}</span>
         ${ctrl ? `<br/><span class="badge b-ctrl">${esc(ctrl)}</span>` : (d.connectable ? `<br/><span class="badge b-conn">${d.probed ? 'Probed' : 'Connectable'}</span>` : '')}
+        ${effBadge}
       </td>
       <td><span class="badge ${catClass}">${esc(d.category)}</span></td>
       <td>${esc(summarizeDetails(d)) || '<span class="sub">—</span>'}</td>
@@ -566,6 +596,7 @@ async function openDrawer(mac) {
       <div class="kv">
         <div class="k">Vendor</div><div>${esc(d.vendor || 'Unknown')}</div>
         <div class="k">Category</div><div>${esc(d.category)} ${d.device_type ? '· ' + esc(d.device_type) : ''}</div>
+        <div class="k">Nearest Node</div><div><span class="badge b-cat">📡 ${esc((d.active_effect && d.active_effect.node) || d.best_node || 'bt')}</span> ${Object.keys(d.nodes || {}).length > 1 ? '<span class="sub">(' + Object.entries(d.nodes).map(([n,v]) => esc(n) + ': ' + v.rssi + ' dBm').join(' · ') + ')</span>' : ''}</div>
         <div class="k">RSSI (Last/Min/Max)</div><div class="mono">${d.rssi_last ?? '--'} / ${d.rssi_min ?? '--'} / ${d.rssi_max ?? '--'} dBm (${esc(d.proximity)})</div>
         <div class="k">Sightings</div><div class="mono">${d.sightings}</div>
         <div class="k">First Seen</div><div>${esc(fmtTime(d.first_seen))}</div>
