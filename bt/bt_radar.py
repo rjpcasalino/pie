@@ -439,22 +439,31 @@ class BLECoordinator:
                             log.warning("Effects manager: no BLE adapter available")
                             await asyncio.sleep(5.0)
                             continue
-                        # Discover all unconnected targets in ONE single scan pass (zero concurrent scanning)
+                        # Discover unconnected targets (use fast targeted lookup for single device so scan stops in ~200ms)
                         found_devs: dict[str, Any] = {}
                         try:
-                            try:
-                                devs = await BleakScanner.discover(timeout=6.0, bluez={"adapter": hci})
-                            except TypeError:
-                                devs = await BleakScanner.discover(timeout=6.0, adapter=hci)
-                            for d in devs:
-                                found_devs[d.address.upper()] = d
+                            if len(unconnected) == 1:
+                                m0 = unconnected[0]
+                                try:
+                                    d0 = await BleakScanner.find_device_by_address(m0, timeout=6.0, bluez={"adapter": hci})
+                                except TypeError:
+                                    d0 = await BleakScanner.find_device_by_address(m0, timeout=6.0, adapter=hci)
+                                if d0 is not None:
+                                    found_devs[d0.address.upper()] = d0
+                            else:
+                                try:
+                                    devs = await BleakScanner.discover(timeout=6.0, bluez={"adapter": hci})
+                                except TypeError:
+                                    devs = await BleakScanner.discover(timeout=6.0, adapter=hci)
+                                for d in devs:
+                                    found_devs[d.address.upper()] = d
                         except Exception as e:
                             err_s = str(e)
                             log.warning("Effects discovery error on %s: %s", hci, err_s)
                             if "adapter '" in err_s.lower() or "notready" in err_s.lower():
                                 self.refresh_ble_adapter()
                         last_discover_ts = time.time()
-                        await asyncio.sleep(0.4)
+                        await asyncio.sleep(0.5)
 
                         for m in unconnected:
                             if m not in self.active_effects:
@@ -470,14 +479,15 @@ class BLECoordinator:
                             try:
                                 cl = _make_bleak_client(dev, hci, timeout=12.0)
                                 await cl.connect()
-                                await asyncio.sleep(0.35)
+                                await asyncio.sleep(0.45)
                                 await cl.write_gatt_char(SILABS_LIGHT_STATE_UUID, _fancylink_power(True), response=True)
-                                await asyncio.sleep(0.25)
-                                await cl.write_gatt_char(SILABS_LIGHT_STATE_UUID, _fancylink_brightness(100, trans=4), response=True)
-                                await asyncio.sleep(0.25)
+                                await asyncio.sleep(0.35)
+                                await cl.write_gatt_char(SILABS_LIGHT_STATE_UUID, _fancylink_brightness(100, trans=2), response=True)
+                                await asyncio.sleep(0.5)
                                 clients[m] = cl
                                 self.active_effects[m]["connected"] = True
                                 self.active_effects[m]["last_error"] = ""
+                                self.active_effects[m]["_consec_err"] = 0
                                 log.info("Xmas cycle connected to %s on %s", m, hci)
                             except Exception as e:
                                 err_s = repr(e) if not str(e) else str(e)
@@ -518,11 +528,15 @@ class BLECoordinator:
                         cfg["steps"] = cfg.get("steps", 0) + 1
                         cfg["last_step_ts"] = time.time()
                         cfg["last_error"] = ""
+                        cfg["_consec_err"] = 0
                     except Exception as e:
                         err_s = repr(e) if not str(e) else str(e)
-                        log.warning("Xmas step error on %s: %s", m, err_s)
+                        consec = int(cfg.get("_consec_err", 0)) + 1
+                        cfg["_consec_err"] = consec
                         cfg["last_error"] = err_s
-                        await _close_client(m)
+                        log.warning("Xmas step error (%d) on %s: %s", consec, m, err_s)
+                        if not cl.is_connected or consec >= 2:
+                            await _close_client(m)
                 global_step += 1
 
                 # Align to wall-clock ticks so multi-floor lights stay in rhythm
@@ -1165,7 +1179,7 @@ class RadarStore:
             }
 
 
-def classic_scanner_thread(store: RadarStore) -> None:
+def classic_scanner_thread(store: RadarStore, coord: BLECoordinator | None = None) -> None:
     """Continuous Classic Bluetooth (BR/EDR) inquiry loop on the dedicated BT 4.0 adapter."""
     if store.classic_idx is None or not store.classic_hci:
         log.warning("No Classic BR/EDR adapter available; Classic inquiry disabled.")
@@ -1177,6 +1191,10 @@ def classic_scanner_thread(store: RadarStore) -> None:
     cod_re = re.compile(r"^\s*cod\s+0x([0-9A-Fa-f]+)")
 
     while True:
+        if coord is not None and coord.active_effects:
+            # Avoid adjacent-dongle 2.4 GHz inquiry interference while hci0 drives live BLE lights
+            time.sleep(5)
+            continue
         try:
             if store.classic_hci == store.ble_hci:
                 time.sleep(30)
@@ -1710,6 +1728,8 @@ def make_handler(store: RadarStore, coord: BLECoordinator):
                 for d in devs:
                     if d["mac"] in all_effs:
                         d["active_effect"] = all_effs[d["mac"]]
+                        if all_effs[d["mac"]].get("node"):
+                            d["best_node"] = all_effs[d["mac"]]["node"]
                 self._send_json(devs)
                 return
             if path.startswith("/api/device/"):
@@ -1721,6 +1741,8 @@ def make_handler(store: RadarStore, coord: BLECoordinator):
                     all_effs = _merged_active_effects(store, coord)
                     if detail["device"]["mac"] in all_effs:
                         detail["device"]["active_effect"] = all_effs[detail["device"]["mac"]]
+                        if all_effs[detail["device"]["mac"]].get("node"):
+                            detail["device"]["best_node"] = all_effs[detail["device"]["mac"]]["node"]
                     self._send_json(detail)
                 return
             if path == "/api/export.csv":
@@ -1877,7 +1899,7 @@ def main() -> None:
     coord = BLECoordinator(store)
 
     threading.Thread(target=persistence_loop, args=(store,), daemon=True).start()
-    threading.Thread(target=classic_scanner_thread, args=(store,), daemon=True).start()
+    threading.Thread(target=classic_scanner_thread, args=(store, coord), daemon=True).start()
 
     handler = make_handler(store, coord)
     http_srv = DualStackHTTPServer(("::", HTTP_PORT), handler)

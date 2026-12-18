@@ -254,13 +254,22 @@ class SatelliteAgent:
                         await self._pause_scan_briefly()
                         found: dict[str, Any] = {}
                         try:
-                            devs = await _discover_devices(self.adapter, timeout=6.0)
-                            for d in devs:
-                                found[d.address.upper()] = d
+                            if len(unconnected) == 1:
+                                m0 = unconnected[0]
+                                try:
+                                    d0 = await BleakScanner.find_device_by_address(m0, timeout=6.0, bluez={"adapter": self.adapter})
+                                except TypeError:
+                                    d0 = await BleakScanner.find_device_by_address(m0, timeout=6.0, adapter=self.adapter)
+                                if d0 is not None:
+                                    found[d0.address.upper()] = d0
+                            else:
+                                devs = await _discover_devices(self.adapter, timeout=6.0)
+                                for d in devs:
+                                    found[d.address.upper()] = d
                         except Exception as e:
                             log.warning("Effects discovery error on %s: %s", self.adapter, e)
                         last_discover_ts = time.time()
-                        await asyncio.sleep(0.4)
+                        await asyncio.sleep(0.5)
 
                         for m in unconnected:
                             if m not in self.active_effects:
@@ -275,14 +284,15 @@ class SatelliteAgent:
                             try:
                                 cl = _make_bleak_client(dev, self.adapter, timeout=12.0)
                                 await cl.connect()
-                                await asyncio.sleep(0.35)
+                                await asyncio.sleep(0.45)
                                 await cl.write_gatt_char(SILABS_LIGHT_STATE_UUID, _fancylink_power(True), response=True)
-                                await asyncio.sleep(0.25)
-                                await cl.write_gatt_char(SILABS_LIGHT_STATE_UUID, _fancylink_brightness(100, trans=4), response=True)
-                                await asyncio.sleep(0.25)
+                                await asyncio.sleep(0.35)
+                                await cl.write_gatt_char(SILABS_LIGHT_STATE_UUID, _fancylink_brightness(100, trans=2), response=True)
+                                await asyncio.sleep(0.5)
                                 clients[m] = cl
                                 self.active_effects[m]["connected"] = True
                                 self.active_effects[m]["last_error"] = ""
+                                self.active_effects[m]["_consec_err"] = 0
                                 log.info("Xmas cycle connected to %s on %s (%s)", m, self.adapter, self.node)
                             except Exception as e:
                                 err_s = repr(e) if not str(e) else str(e)
@@ -325,11 +335,15 @@ class SatelliteAgent:
                         cfg["last_step_ts"] = time.time()
                         cfg["last_error"] = ""
                         cfg["node"] = self.node
+                        cfg["_consec_err"] = 0
                     except Exception as e:
                         err_s = repr(e) if not str(e) else str(e)
-                        log.warning("Xmas step error on %s: %s", m, err_s)
+                        consec = int(cfg.get("_consec_err", 0)) + 1
+                        cfg["_consec_err"] = consec
                         cfg["last_error"] = err_s
-                        await _close_client(m)
+                        log.warning("Xmas step error (%d) on %s: %s", consec, m, err_s)
+                        if not cl.is_connected or consec >= 2:
+                            await _close_client(m)
 
                 next_tick = (int(time.time() / interval) + 1) * interval
                 wait_s = max(0.5, min(interval + 0.5, next_tick - time.time()))

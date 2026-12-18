@@ -75,7 +75,12 @@ in
     };
   };
 
-  # Clean LAN networking: DHCP on eth0 (pinned to 192.168.12.103 on ASUS router) + static IPv6 ::103
+  # Clean LAN networking: wired eth0 only (disable NM + 2.4 GHz wlan0 to avoid DNS hijack & BT RF interference)
+  networking.networkmanager.enable = lib.mkForce false;
+  networking.nameservers = lib.mkForce [ "2001:470:b:68e::80" "192.168.12.80" "192.168.12.122" ];
+  networking.dhcpcd.extraConfig = ''
+    nohook resolv.conf
+  '';
   networking.useDHCP = false;
   networking.interfaces.eth0 = {
     useDHCP = true;
