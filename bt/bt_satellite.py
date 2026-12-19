@@ -27,13 +27,26 @@ from typing import Any
 
 from bleak import BleakClient, BleakScanner
 
+from scenes import (
+    SCENES,
+    SILABS_LIGHT_STATE_UUID,
+    SILABS_LIGHT_SVC_UUID,
+    compute_scene_step,
+    decode_fancylink_state,
+    fancylink_brightness,
+    fancylink_color_xy,
+    fancylink_power,
+    fancylink_temp,
+    get_scene,
+    hex_to_cie_xy_u16,
+    resolve_notify_color,
+)
+
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("bt-satellite")
 
 SWITCHBOT_WRITE_UUID = "cba20002-224d-11e6-9fb8-0002a5d5c51b"
 GOVEE_WRITE_UUID = "00010203-0405-0607-0809-0a0b0c0d2b11"
-SILABS_LIGHT_SVC_UUID = "bae55b96-7d19-458d-970c-50613d801bc9"
-SILABS_LIGHT_STATE_UUID = "76e137ac-b15f-49d7-9c4c-e278e6492ad9"
 HATCH_CTRL_SVC_UUID = "02240001-5efd-47eb-9c1a-de53f7a2b232"
 HATCH_WRITE_UUID = "02240002-5efd-47eb-9c1a-de53f7a2b232"
 HATCH_FEEDBACK_UUID = "02260002-5efd-47eb-9c1a-de53f7a2b232"
@@ -44,15 +57,6 @@ HATCH_SOUNDS: dict[int, str] = {
     6: "Wind", 7: "Rain", 9: "Bird", 10: "Crickets", 11: "Brahms",
     13: "Twinkle", 14: "Rock-a-bye",
 }
-
-XMAS_PALETTE_XY: list[tuple[str, int, int]] = [
-    ("Christmas Red",   44236, 20644),
-    ("Emerald Green",   11272, 46202),
-    ("Warm Gold",       34078, 28508),
-    ("Candy Cane Red",  42598, 19005),
-    ("Pine Green",      12124, 44564),
-    ("Snow Frost",      18678, 19988),
-]
 
 
 def _make_bleak_client(mac_or_dev: Any, adapter: str | None, timeout: float = 12.0) -> BleakClient:
@@ -158,47 +162,6 @@ def _govee_packet(cmd: int, payload: bytes) -> bytes:
     return bytes(buf)
 
 
-def _rgb_to_cie_xy_u16(r: int, g: int, b: int) -> tuple[int, int]:
-    def lin(c: float) -> float:
-        return ((c + 0.055) / 1.055) ** 2.4 if c > 0.04045 else c / 12.92
-
-    rl, gl, bl = lin(max(0, min(255, r)) / 255.0), lin(max(0, min(255, g)) / 255.0), lin(max(0, min(255, b)) / 255.0)
-    X = rl * 0.664511 + gl * 0.154324 + bl * 0.162028
-    Y = rl * 0.283881 + gl * 0.668433 + bl * 0.047685
-    Z = rl * 0.000088 + gl * 0.072310 + bl * 0.986039
-    s = X + Y + Z
-    if s <= 1e-6:
-        return (20480, 21560)
-    x = max(0.0, min(0.996, X / s))
-    y = max(0.0, min(0.996, Y / s))
-    return (min(65279, round(x * 65535)), min(65279, round(y * 65535)))
-
-
-def _fancylink_power(on: bool, ctrl: int = 0x03) -> bytes:
-    return bytes([ctrl, 0x06, 0x00, 0x01 if on else 0x00])
-
-
-def _fancylink_brightness(pct: int, trans: int = 4, ctrl: int = 0x03) -> bytes:
-    lvl = max(1, min(254, round(max(1, min(100, pct)) * 254 / 100)))
-    return bytes([ctrl, 0x08, 0x00, 0x00, lvl]) + max(0, min(65535, int(trans))).to_bytes(2, "little")
-
-
-def _fancylink_color_xy(x_u16: int, y_u16: int, trans: int = 10, ctrl: int = 0x03) -> bytes:
-    return (
-        bytes([ctrl, 0x00, 0x03, 0x07])
-        + max(0, min(65279, int(x_u16))).to_bytes(2, "little")
-        + max(0, min(65279, int(y_u16))).to_bytes(2, "little")
-        + max(0, min(65535, int(trans))).to_bytes(2, "little")
-    )
-
-
-def _fancylink_temp(kelvin: int, trans: int = 4, ctrl: int = 0x03) -> bytes:
-    """Zigbee ZCL Color Control (0x0300) MoveToColorTemperature (0x0A) in mireds (1,000,000 / K)."""
-    k = max(2000, min(6500, int(kelvin)))
-    mired = max(153, min(500, round(1_000_000 / k)))
-    return bytes([ctrl, 0x00, 0x03, 0x0A]) + mired.to_bytes(2, "little") + max(0, min(65535, int(trans))).to_bytes(2, "little")
-
-
 def _decode_hatch_feedback(raw: bytes) -> dict[str, Any]:
     out: dict[str, Any] = {"hex": raw.hex(), "len": len(raw)}
     if len(raw) >= 15 and raw[5] == ord("C") and raw[10] == ord("S") and raw[13] == ord("P"):
@@ -239,17 +202,25 @@ class SatelliteAgent:
         self._batch_lock = threading.Lock()
         self._pending: dict[str, dict[str, Any]] = {}
 
+    def _public_effects(self) -> dict[str, dict[str, Any]]:
+        return {
+            mac: {k: v for k, v in info.items() if not k.startswith("_")}
+            for mac, info in self.active_effects.items()
+        }
+
     def _save_effects(self) -> None:
         try:
             self.data_dir.mkdir(parents=True, exist_ok=True)
             persisted = {
                 mac: {
                     "effect": info.get("effect"),
-                    "interval": info.get("interval", 2.5),
-                    "transition": info.get("transition", 10),
+                    "interval": info.get("interval"),
+                    "transition": info.get("transition"),
                     "phase": info.get("phase", 0),
+                    **({"duration_min": info["duration_min"]} if info.get("duration_min") is not None else {}),
                 }
                 for mac, info in self.active_effects.items()
+                if info.get("effect") and info.get("effect") != "sleep_fade"
             }
             self.effects_path.write_text(json.dumps(persisted, indent=2))
         except Exception as e:
@@ -261,13 +232,16 @@ class SatelliteAgent:
         try:
             saved = json.loads(self.effects_path.read_text())
             for mac, cfg in saved.items():
-                if cfg.get("effect") == "xmas":
-                    log.info("Auto-resuming Xmas cycle on %s", mac)
-                    self._start_xmas_on_loop(
+                eff_id = str(cfg.get("effect") or "").strip().lower()
+                if eff_id in SCENES and eff_id != "sleep_fade":
+                    log.info("Auto-resuming '%s' scene on %s", eff_id, mac)
+                    self._start_scene_on_loop(
                         mac,
-                        interval=float(cfg.get("interval", 2.5)),
-                        transition=int(cfg.get("transition", 10)),
+                        scene=eff_id,
+                        interval=cfg.get("interval"),
+                        transition=cfg.get("transition"),
                         phase=int(cfg.get("phase", 0)),
+                        duration_min=cfg.get("duration_min"),
                         persist=False,
                     )
         except Exception as e:
@@ -358,21 +332,24 @@ class SatelliteAgent:
                                 continue
                             cl: BleakClient | None = None
                             try:
+                                cfg_init = self.active_effects[m]
+                                init_step = compute_scene_step(cfg_init["effect"], time.time(), cfg_init.get("started_ts", time.time()), cfg_init)
                                 cl = _make_bleak_client(dev, self.adapter, timeout=12.0)
                                 await cl.connect()
                                 await asyncio.sleep(0.45)
-                                await cl.write_gatt_char(SILABS_LIGHT_STATE_UUID, _fancylink_power(True), response=True)
+                                await cl.write_gatt_char(SILABS_LIGHT_STATE_UUID, fancylink_power(True), response=True)
                                 await asyncio.sleep(0.35)
-                                await cl.write_gatt_char(SILABS_LIGHT_STATE_UUID, _fancylink_brightness(100, trans=2), response=True)
-                                await asyncio.sleep(0.5)
+                                await cl.write_gatt_char(SILABS_LIGHT_STATE_UUID, fancylink_brightness(init_step["brightness"], trans=2), response=True)
+                                await asyncio.sleep(0.4)
                                 clients[m] = cl
-                                self.active_effects[m]["connected"] = True
-                                self.active_effects[m]["last_error"] = ""
-                                self.active_effects[m]["_consec_err"] = 0
-                                log.info("Xmas cycle connected to %s on %s (%s)", m, self.adapter, self.node)
+                                cfg_init["connected"] = True
+                                cfg_init["last_error"] = ""
+                                cfg_init["_consec_err"] = 0
+                                cfg_init["_last_bri"] = init_step["brightness"]
+                                log.info("Scene '%s' connected to %s on %s (%s)", cfg_init["effect"], m, self.adapter, self.node)
                             except Exception as e:
                                 err_s = repr(e) if not str(e) else str(e)
-                                log.warning("Xmas connect failed on %s: %s", m, err_s)
+                                log.warning("Scene connect failed on %s: %s", m, err_s)
                                 self.active_effects[m]["connected"] = False
                                 self.active_effects[m]["last_error"] = err_s
                                 await _safe_disconnect(cl)
@@ -382,26 +359,45 @@ class SatelliteAgent:
                     await asyncio.sleep(2.0)
                     continue
 
-                interval = 2.5
+                min_interval = 2.5
+                have_interval = False
                 for m in list(clients.keys()):
                     cfg = self.active_effects.get(m)
                     cl = clients.get(m)
                     if not cfg or not cl or not cl.is_connected:
                         await _close_client(m)
                         continue
-                    interval = max(0.8, float(cfg.get("interval", 2.5)))
-                    trans = int(cfg.get("transition", 10))
-                    phase = int(cfg.get("phase", 0))
-                    slot = int(time.time() / interval) + phase
-                    cname, cx, cy = XMAS_PALETTE_XY[slot % len(XMAS_PALETTE_XY)]
+                    now_ts = time.time()
+                    step = compute_scene_step(cfg["effect"], now_ts, cfg.get("started_ts", now_ts), cfg)
+                    step_iv = max(0.8, float(step.get("interval", 2.5)))
+                    min_interval = step_iv if not have_interval else min(min_interval, step_iv)
+                    have_interval = True
                     try:
-                        await cl.write_gatt_char(
-                            SILABS_LIGHT_STATE_UUID,
-                            _fancylink_color_xy(cx, cy, trans=trans),
-                            response=True,
-                        )
+                        if step.get("done"):
+                            await cl.write_gatt_char(SILABS_LIGHT_STATE_UUID, fancylink_power(False), response=True)
+                            await _close_client(m)
+                            self.active_effects.pop(m, None)
+                            self._save_effects()
+                            log.info("Scene '%s' completed on %s (light powered off)", cfg["effect"], m)
+                            continue
+                        target_bri = int(step.get("brightness", 100))
+                        if cfg.get("_last_bri") != target_bri:
+                            await cl.write_gatt_char(
+                                SILABS_LIGHT_STATE_UUID,
+                                fancylink_brightness(target_bri, trans=min(int(step["transition"]), 40)),
+                                response=True,
+                            )
+                            cfg["_last_bri"] = target_bri
+                            await asyncio.sleep(0.15)
+                        if step["mode"] == "temp":
+                            pkt = fancylink_temp(int(step["kelvin"]), trans=int(step["transition"]))
+                        else:
+                            pkt = fancylink_color_xy(int(step["x"]), int(step["y"]), trans=int(step["transition"]))
+                        await cl.write_gatt_char(SILABS_LIGHT_STATE_UUID, pkt, response=True)
                         cfg["connected"] = True
-                        cfg["current_color"] = cname
+                        cfg["current_color"] = step["label"]
+                        cfg["current_hex"] = step["hex"]
+                        cfg["current_brightness"] = target_bri
                         cfg["steps"] = cfg.get("steps", 0) + 1
                         cfg["last_step_ts"] = time.time()
                         cfg["last_error"] = ""
@@ -412,12 +408,12 @@ class SatelliteAgent:
                         consec = int(cfg.get("_consec_err", 0)) + 1
                         cfg["_consec_err"] = consec
                         cfg["last_error"] = err_s
-                        log.warning("Xmas step error (%d) on %s: %s", consec, m, err_s)
+                        log.warning("Scene '%s' step error (%d) on %s: %s", cfg.get("effect"), consec, m, err_s)
                         if not cl.is_connected or consec >= 2:
                             await _close_client(m)
 
-                next_tick = (int(time.time() / interval) + 1) * interval
-                wait_s = max(0.5, min(interval + 0.5, next_tick - time.time()))
+                next_tick = (int(time.time() / min_interval) + 1) * min_interval
+                wait_s = max(0.4, min(min_interval + 0.5, next_tick - time.time()))
                 slept = 0.0
                 while slept < wait_s:
                     if not self.active_effects or (self._effects_dirty and self._effects_dirty.is_set()):
@@ -435,34 +431,78 @@ class SatelliteAgent:
         if self._effects_mgr_task is None or self._effects_mgr_task.done():
             self._effects_mgr_task = self.loop.create_task(self._effects_manager_loop())
 
-    def _start_xmas_on_loop(self, mac: str, interval: float = 2.5, transition: int = 10, phase: int = 0, persist: bool = True) -> dict[str, Any]:
+    def _start_scene_on_loop(
+        self,
+        mac: str,
+        scene: str = "xmas",
+        interval: float | None = None,
+        transition: int | None = None,
+        phase: int = 0,
+        duration_min: float | None = None,
+        persist: bool = True,
+    ) -> dict[str, Any]:
         mac = mac.upper()
-        self.active_effects[mac] = {
-            "effect": "xmas",
+        sc = get_scene(scene)
+        iv = max(0.8, min(120.0, float(interval))) if interval is not None else float(sc["default_interval"])
+        tr = max(0, min(600, int(transition))) if transition is not None else int(sc["default_transition"])
+        eff_obj: dict[str, Any] = {
+            "effect": sc["id"],
+            "scene": sc["id"],
+            "scene_name": sc["name"],
+            "emoji": sc["emoji"],
+            "category": sc["category"],
             "mac": mac,
             "node": self.node,
-            "interval": interval,
-            "transition": transition,
-            "phase": phase,
+            "interval": iv,
+            "transition": tr,
+            "phase": int(phase),
             "connected": False,
             "current_color": "Starting...",
+            "current_hex": sc["swatches"][0],
+            "current_brightness": 100,
             "steps": 0,
             "started_ts": time.time(),
             "last_error": "",
+            "_last_bri": None,
         }
+        if duration_min is not None:
+            eff_obj["duration_min"] = max(1.0, min(120.0, float(duration_min)))
+        elif "default_duration_min" in sc:
+            eff_obj["duration_min"] = float(sc["default_duration_min"])
+        self.active_effects[mac] = eff_obj
         self._ensure_effects_mgr()
         assert self._effects_dirty is not None
         self._effects_dirty.set()
         if persist:
             self._save_effects()
-        return {"ok": True, "action": "silabs_light_xmas_start", "node": self.node, "effect": self.active_effects[mac]}
+        pub = {k: v for k, v in eff_obj.items() if not k.startswith("_")}
+        return {"ok": True, "action": "silabs_light_scene_start", "scene": sc["id"], "node": self.node, "effect": pub}
 
-    def start_xmas(self, mac: str, interval: float = 2.5, transition: int = 10, phase: int = 0) -> dict[str, Any]:
+    def start_scene(
+        self,
+        mac: str,
+        scene: str = "xmas",
+        interval: float | None = None,
+        transition: int | None = None,
+        phase: int = 0,
+        duration_min: float | None = None,
+    ) -> dict[str, Any]:
         if not self.loop:
             return {"ok": False, "error": "Satellite loop not initialized"}
         async def _go():
-            return self._start_xmas_on_loop(mac, interval=interval, transition=transition, phase=phase, persist=True)
+            return self._start_scene_on_loop(
+                mac,
+                scene=scene,
+                interval=interval,
+                transition=transition,
+                phase=phase,
+                duration_min=duration_min,
+                persist=True,
+            )
         return asyncio.run_coroutine_threadsafe(_go(), self.loop).result(timeout=10.0)
+
+    def start_xmas(self, mac: str, interval: float = 2.5, transition: int = 10, phase: int = 0) -> dict[str, Any]:
+        return self.start_scene(mac, scene="xmas", interval=interval, transition=transition, phase=phase)
 
     def stop_effect(self, mac: str) -> dict[str, Any]:
         mac = mac.upper()
@@ -475,7 +515,7 @@ class SatelliteAgent:
                 self._effects_dirty.set()
             await asyncio.sleep(0.4)
             self._resume_scan()
-            return {"ok": True, "action": "silabs_light_xmas_stop", "node": self.node, "mac": mac}
+            return {"ok": True, "action": "silabs_light_scene_stop", "node": self.node, "mac": mac}
         return asyncio.run_coroutine_threadsafe(_stop(), self.loop).result(timeout=10.0)
 
     def run_exclusive(self, coro, timeout: float = 35.0) -> Any:
@@ -570,14 +610,17 @@ class SatelliteAgent:
 
     def command(self, mac: str, action: str, params: dict[str, Any]) -> dict[str, Any]:
         mac = mac.upper()
-        if action == "silabs_light_xmas_start":
-            return self.start_xmas(
+        if action in ("silabs_light_xmas_start", "silabs_light_scene_start"):
+            scene = "xmas" if action == "silabs_light_xmas_start" else str(params.get("scene") or params.get("effect") or "xmas")
+            return self.start_scene(
                 mac,
-                interval=max(0.8, min(30.0, float(params.get("interval", 2.5)))),
-                transition=max(0, min(50, int(params.get("transition", 10)))),
-                phase=int(params.get("phase", 1)),
+                scene=scene,
+                interval=float(params["interval"]) if params.get("interval") is not None else None,
+                transition=int(params["transition"]) if params.get("transition") is not None else None,
+                phase=int(params.get("phase", 0)),
+                duration_min=float(params["duration_min"]) if params.get("duration_min") is not None else None,
             )
-        if action == "silabs_light_xmas_stop":
+        if action in ("silabs_light_xmas_stop", "silabs_light_scene_stop"):
             return self.stop_effect(mac)
         if mac in self.active_effects and action.startswith("silabs_light_"):
             self.stop_effect(mac)
@@ -627,33 +670,70 @@ class SatelliteAgent:
                         pkt = _govee_packet(0x05, bytes([0x02, int(hx[0:2], 16), int(hx[2:4], 16), int(hx[4:6], 16)]))
                     await client.write_gatt_char(GOVEE_WRITE_UUID, pkt, response=False)
                     return {"ok": True, "node": self.node, "action": action, "uuid": GOVEE_WRITE_UUID, "sent_hex": pkt.hex()}
-                if action in ("silabs_light_on", "silabs_light_off", "silabs_light_read", "silabs_light_brightness", "silabs_light_color", "silabs_light_temp", "silabs_light_warm_white"):
+                if action in ("silabs_light_on", "silabs_light_off", "silabs_light_read", "silabs_light_brightness", "silabs_light_color", "silabs_light_temp", "silabs_light_warm_white", "silabs_light_flash"):
                     if action == "silabs_light_read":
                         raw = bytes(await client.read_gatt_char(SILABS_LIGHT_STATE_UUID))
-                        return {"ok": True, "node": self.node, "action": action, "uuid": SILABS_LIGHT_STATE_UUID, "value": _format_gatt_value(raw)}
+                        return {
+                            "ok": True,
+                            "node": self.node,
+                            "action": action,
+                            "uuid": SILABS_LIGHT_STATE_UUID,
+                            "value": _format_gatt_value(raw),
+                            "state": decode_fancylink_state(raw),
+                        }
+                    if action == "silabs_light_flash":
+                        hx, (fx, fy) = resolve_notify_color(params.get("color", "cyan"))
+                        count = max(1, min(5, int(params.get("count", 2))))
+                        bri = max(20, min(100, int(params.get("brightness", 100))))
+                        orig_state: dict[str, Any] = {}
+                        try:
+                            orig_raw = bytes(await client.read_gatt_char(SILABS_LIGHT_STATE_UUID))
+                            orig_state = decode_fancylink_state(orig_raw)
+                        except Exception:
+                            pass
+                        await client.write_gatt_char(SILABS_LIGHT_STATE_UUID, fancylink_power(True), response=True)
+                        await asyncio.sleep(0.12)
+                        await client.write_gatt_char(SILABS_LIGHT_STATE_UUID, fancylink_color_xy(fx, fy, trans=1), response=True)
+                        for idx in range(count):
+                            await client.write_gatt_char(SILABS_LIGHT_STATE_UUID, fancylink_brightness(bri, trans=1), response=True)
+                            await asyncio.sleep(0.28)
+                            await client.write_gatt_char(SILABS_LIGHT_STATE_UUID, fancylink_brightness(15, trans=1), response=True)
+                            await asyncio.sleep(0.22 if idx + 1 < count else 0.15)
+                        # Restore previous bulb state cleanly unless caller is resuming a scene
+                        if orig_state and params.get("restore", True):
+                            if orig_state.get("power") == "off":
+                                await client.write_gatt_char(SILABS_LIGHT_STATE_UUID, fancylink_power(False), response=True)
+                            else:
+                                orig_bri = max(1, int(orig_state.get("brightness_pct", 100)))
+                                await client.write_gatt_char(SILABS_LIGHT_STATE_UUID, fancylink_brightness(orig_bri, trans=2), response=True)
+                                await asyncio.sleep(0.15)
+                                if orig_state.get("mode") == "ct" and orig_state.get("kelvin"):
+                                    await client.write_gatt_char(SILABS_LIGHT_STATE_UUID, fancylink_temp(int(orig_state["kelvin"]), trans=3), response=True)
+                                elif orig_state.get("cie_x") or orig_state.get("cie_y"):
+                                    await client.write_gatt_char(SILABS_LIGHT_STATE_UUID, fancylink_color_xy(int(orig_state["cie_x"]), int(orig_state["cie_y"]), trans=3), response=True)
+                        return {"ok": True, "node": self.node, "action": action, "color": hx, "count": count, "restored": bool(orig_state and params.get("restore", True))}
                     if action == "silabs_light_warm_white":
                         kelvin = int(params.get("kelvin", 2700))
                         bri = int(params.get("brightness", 100))
                         trans = int(params.get("transition", 4))
-                        await client.write_gatt_char(SILABS_LIGHT_STATE_UUID, _fancylink_power(True), response=True)
+                        await client.write_gatt_char(SILABS_LIGHT_STATE_UUID, fancylink_power(True), response=True)
                         await asyncio.sleep(0.25)
-                        await client.write_gatt_char(SILABS_LIGHT_STATE_UUID, _fancylink_brightness(bri, trans=2), response=True)
+                        await client.write_gatt_char(SILABS_LIGHT_STATE_UUID, fancylink_brightness(bri, trans=2), response=True)
                         await asyncio.sleep(0.3)
-                        pkt = _fancylink_temp(kelvin, trans=trans)
+                        pkt = fancylink_temp(kelvin, trans=trans)
                         await client.write_gatt_char(SILABS_LIGHT_STATE_UUID, pkt, response=True)
                         return {"ok": True, "node": self.node, "action": action, "kelvin": kelvin, "brightness": bri, "uuid": SILABS_LIGHT_STATE_UUID, "sent_hex": pkt.hex()}
                     if action == "silabs_light_on":
-                        pkt = _fancylink_power(True)
+                        pkt = fancylink_power(True)
                     elif action == "silabs_light_off":
-                        pkt = _fancylink_power(False)
+                        pkt = fancylink_power(False)
                     elif action == "silabs_light_brightness":
-                        pkt = _fancylink_brightness(int(params.get("brightness", 100)), trans=int(params.get("transition", 4)))
+                        pkt = fancylink_brightness(int(params.get("brightness", 100)), trans=int(params.get("transition", 4)))
                     elif action == "silabs_light_temp":
-                        pkt = _fancylink_temp(int(params.get("kelvin", 2700)), trans=int(params.get("transition", 4)))
+                        pkt = fancylink_temp(int(params.get("kelvin", 2700)), trans=int(params.get("transition", 4)))
                     else:
-                        hx = str(params.get("color", "#ffd4a3")).lstrip("#")
-                        xu, yu = _rgb_to_cie_xy_u16(int(hx[0:2], 16), int(hx[2:4], 16), int(hx[4:6], 16))
-                        pkt = _fancylink_color_xy(xu, yu, trans=int(params.get("transition", 4)))
+                        xu, yu = hex_to_cie_xy_u16(str(params.get("color", "#ffd4a3")))
+                        pkt = fancylink_color_xy(xu, yu, trans=int(params.get("transition", 4)))
                     await client.write_gatt_char(SILABS_LIGHT_STATE_UUID, pkt, response=True)
                     return {"ok": True, "node": self.node, "action": action, "uuid": SILABS_LIGHT_STATE_UUID, "sent_hex": pkt.hex()}
                 if action in ("alert_high", "alert_mild", "alert_off"):
@@ -720,7 +800,7 @@ class SatelliteAgent:
                 "adapter": self.adapter,
                 "ble_packets": self.ble_packets,
                 "scanning": not self._has_active_effect(),
-                "active_effects": self.active_effects,
+                "active_effects": self._public_effects(),
                 "sightings": batch,
                 "ts": time.time(),
             }
@@ -832,7 +912,7 @@ def make_handler(agent: SatelliteAgent):
                     "adapter": agent.adapter,
                     "ble_packets": agent.ble_packets,
                     "scanning": not agent._has_active_effect(),
-                    "active_effects": agent.active_effects,
+                    "active_effects": agent._public_effects(),
                     "ts": time.time(),
                 })
                 return

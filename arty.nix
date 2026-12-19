@@ -92,6 +92,10 @@ let
         main()
   '';
 
+  homenetLights = pkgs.writeShellScriptBin "homenet-lights" ''
+    exec ${pkgs.python3}/bin/python3 ${./bt/homenet_lights.py} "$@"
+  '';
+
   yangStream = pkgs.writeScriptBin "yang-stream" ''
     #!${pkgs.python3}/bin/python3
     import sys
@@ -1481,6 +1485,7 @@ EOF
     opencode-desktop
     yangStream
     yangLogs
+    homenetLights
     homenetSecrets
     statusScript
     panelScript

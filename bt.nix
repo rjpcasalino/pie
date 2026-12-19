@@ -8,12 +8,17 @@ let
     mkdir -p $out
     cp ${./bt/bt_radar.py} $out/bt_radar.py
     cp ${./bt/decoders.py} $out/decoders.py
+    cp ${./bt/scenes.py} $out/scenes.py
     cp ${./bt/index.html} $out/index.html
     cp -r ${./bt/web-dist} $out/web-dist
   '';
 
   btSurveyBin = pkgs.writeShellScriptBin "bt-survey" ''
     exec ${pkgs.python3}/bin/python3 ${./bt/bt_survey.py} "$@"
+  '';
+
+  homenetLightsBin = pkgs.writeShellScriptBin "homenet-lights" ''
+    exec ${pkgs.python3}/bin/python3 ${./bt/homenet_lights.py} "$@"
   '';
 in
 {
@@ -144,6 +149,7 @@ in
     bluetui
     bluewalker
     btSurveyBin
+    homenetLightsBin
     hwdata
     sqlite
     jq

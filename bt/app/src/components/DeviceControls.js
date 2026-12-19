@@ -2,9 +2,10 @@ import React, { useState } from "react";
 import { View, Text, TouchableOpacity, StyleSheet, ActivityIndicator } from "react-native";
 import { COLORS, HATCH_SOUNDS, LIGHT_SWATCHES } from "../theme";
 import { useRadar } from "../context/RadarContext";
+import ScenePicker from "./ScenePicker";
 
 export default function DeviceControls({ device, compact = false }) {
-  const { sendCommand, hatchStates, showToast } = useRadar();
+  const { sendCommand, hatchStates, lightStates, scenes, showToast } = useRadar();
   const [busy, setBusy] = useState("");
   const [lastOut, setLastOut] = useState(null);
   const [hatchBri, setHatchBri] = useState(40);
@@ -72,36 +73,66 @@ export default function DeviceControls({ device, compact = false }) {
 
   if (profile === "silabs_light") {
     const eff = device.active_effect;
-    const isXmas = eff && eff.effect === "xmas";
+    const activeSceneId = (eff && (eff.scene || eff.effect)) || "";
+    const lState = lightStates[mac.toUpperCase()];
+    const activeEmoji = (eff && eff.emoji) || "✨";
+    const activeName = (eff && eff.scene_name) || activeSceneId || "";
+    const activeHex = (eff && eff.current_hex) || COLORS.green;
+
     return (
       <View style={styles.wrap}>
-        {isXmas && (
+        {activeSceneId ? (
           <View style={styles.xmasBanner}>
+            <View style={[styles.swatchDot, { backgroundColor: activeHex }]} />
             <Text style={styles.xmasBannerText}>
-              🎄 Xmas ACTIVE · {eff.current_color || "Starting..."} · steps: {eff.steps || 0}{" "}
+              {activeEmoji} {activeName} ACTIVE · {eff.current_color || "Starting..."}
+              {eff.current_brightness != null ? ` · ${eff.current_brightness}%` : ""} · steps: {eff.steps || 0}{" "}
               {eff.connected ? "(connected)" : "(connecting...)"}
             </Text>
           </View>
-        )}
+        ) : null}
+
+        {lState ? (
+          <View style={styles.hatchStatus}>
+            <View style={[styles.swatchDot, { backgroundColor: lState.color_hex || COLORS.amber }]} />
+            <Text style={styles.hatchStatusText}>
+              Live: {(lState.power || "?").toUpperCase()} · {lState.brightness_pct ?? 0}% ·{" "}
+              {lState.mode === "ct" && lState.kelvin ? `${lState.kelvin}K` : lState.color_hex || lState.mode}
+            </Text>
+          </View>
+        ) : null}
 
         <View style={styles.row}>
           {renderBtn(
-            "☀️ Warm White (Default)",
+            "☀️ Warm White",
             () => run("silabs_light_warm_white", { kelvin: 2700, brightness: 100 }, "Warm White"),
             "warm",
             "silabs_light_warm_white"
           )}
           {renderBtn("On", () => run("silabs_light_on", {}, "Light On"), "emerald", "silabs_light_on")}
           {renderBtn("Off", () => run("silabs_light_off", {}, "Light Off"), "secondary", "silabs_light_off")}
-          {isXmas
-            ? renderBtn("⏹ Stop Xmas", () => run("silabs_light_xmas_stop", {}, "Stop Xmas"), "danger", "silabs_light_xmas_stop")
-            : renderBtn(
-                "🎄 Xmas Cycle",
-                () => run("silabs_light_xmas_start", { interval: 2.5, transition: 10 }, "Start Xmas"),
-                "emerald",
-                "silabs_light_xmas_start"
-              )}
+          {activeSceneId
+            ? renderBtn("⏹ Stop Show", () => run("silabs_light_scene_stop", {}, "Stop Show"), "danger", "silabs_light_scene_stop")
+            : renderBtn("⚡ Flash", () => run("silabs_light_flash", { color: "cyan", count: 2 }, "Flash"), "primary", "silabs_light_flash")}
+          {renderBtn("Read", () => run("silabs_light_read", {}, "Read State"), "secondary", "silabs_light_read")}
         </View>
+
+        <ScenePicker
+          scenes={scenes}
+          activeSceneId={activeSceneId}
+          busyKey={busy}
+          compact={true}
+          onSelectScene={(sc) =>
+            run(
+              "silabs_light_scene_start",
+              {
+                scene: sc.id,
+                ...(sc.default_duration_min ? { duration_min: sc.default_duration_min } : {}),
+              },
+              sc.name
+            )
+          }
+        />
 
         <Text style={styles.miniLabel}>COLOR &amp; WHITE PRESETS</Text>
         <View style={styles.swatchRow}>
@@ -126,7 +157,7 @@ export default function DeviceControls({ device, compact = false }) {
           ))}
         </View>
 
-        <Text style={styles.miniLabel}>BRIGHTNESS</Text>
+        <Text style={styles.miniLabel}>BRIGHTNESS &amp; SLEEP TIMER</Text>
         <View style={styles.row}>
           {[25, 50, 75, 100].map((pct) =>
             renderBtn(
@@ -136,11 +167,23 @@ export default function DeviceControls({ device, compact = false }) {
               `bri_${pct}`
             )
           )}
+          {renderBtn(
+            "🌙 15m",
+            () => run("silabs_light_scene_start", { scene: "sleep_fade", duration_min: 15 }, "Sleep 15m"),
+            "secondary",
+            "sleep_15"
+          )}
+          {renderBtn(
+            "🌙 30m",
+            () => run("silabs_light_scene_start", { scene: "sleep_fade", duration_min: 30 }, "Sleep 30m"),
+            "secondary",
+            "sleep_30"
+          )}
         </View>
 
         {!compact && (
           <Text style={styles.alexaNote}>
-            Silabs DMP (BLE + Zigbee/Alexa): Warm White or Stop Xmas releases BLE cleanly so Alexa voice control works without conflict.
+            Silabs DMP (BLE + Zigbee/Alexa): Warm White, Off, or Stop Show releases BLE cleanly so Alexa voice control works without conflict.
           </Text>
         )}
 
@@ -363,6 +406,9 @@ const styles = StyleSheet.create({
   },
   swatchLabel: { fontSize: 12, color: COLORS.text, fontWeight: "600" },
   xmasBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
     backgroundColor: COLORS.greenBg,
     borderColor: COLORS.greenBorder,
     borderWidth: 1,
@@ -370,7 +416,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 8,
   },
-  xmasBannerText: { color: COLORS.greenText, fontSize: 12.5, fontWeight: "600" },
+  xmasBannerText: { color: COLORS.greenText, fontSize: 12.5, fontWeight: "600", flex: 1 },
   hatchStatus: {
     flexDirection: "row",
     alignItems: "center",

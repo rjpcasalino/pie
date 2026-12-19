@@ -82,3 +82,25 @@ export const gattWrite = (baseUrl, mac, uuid, hex, response = false) =>
     method: "POST",
     body: JSON.stringify({ uuid, hex, response }),
   });
+
+export const fetchScenes = (baseUrl) => req(baseUrl, "/api/scenes");
+
+export const runAllLightsScene = (baseUrl, body) =>
+  req(baseUrl, "/api/scene/all", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+
+export const sendNotifyFlash = (baseUrl, body = {}) =>
+  req(baseUrl, "/api/notify", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+
+export const fetchSchedules = (baseUrl) => req(baseUrl, "/api/schedules");
+
+export const updateSchedules = (baseUrl, body) =>
+  req(baseUrl, "/api/schedules", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });

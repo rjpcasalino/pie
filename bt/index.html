@@ -198,8 +198,25 @@
       <button class="tab" data-filter="all">All (24h+)</button>
     </div>
     <div class="controls">
-      <button class="btn-accent" id="allWarmBtn" style="background:rgba(251,191,36,0.18);border-color:rgba(251,191,36,0.45);color:#fde68a" onclick="allFancyLinkWarmWhite()" title="Stop Xmas shows and set all FancyLink sticks to default Warm White 2700K (releases BLE for Alexa)">☀️ All Lights Warm White</button>
-      <button class="btn-accent" id="allXmasBtn" style="background:rgba(34,197,94,0.16);border-color:rgba(34,197,94,0.45);color:#86efac" onclick="allFancyLinkXmas()" title="Start wall-clock synchronized Christmas cycle across all FancyLink sticks">🎄 All Lights Xmas</button>
+      <button class="btn-accent" id="allWarmBtn" style="background:rgba(251,191,36,0.18);border-color:rgba(251,191,36,0.45);color:#fde68a" onclick="allFancyLinkScene('warm_white')" title="Stop shows and set all FancyLink sticks to default Warm White 2700K (releases BLE for Alexa)">☀️ Warm White</button>
+      <select id="allSceneSelect" onchange="if(this.value){allFancyLinkScene(this.value);this.value='';}" style="background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:8px;padding:6px 10px;font-size:12px">
+        <option value="">✨ All Lights Show...</option>
+        <option value="cyberpunk">⚡ Cyberpunk 2077</option>
+        <option value="bladerunner">🌧️ Blade Runner</option>
+        <option value="synthwave">🌆 Synthwave</option>
+        <option value="matrix">💚 Matrix Rain</option>
+        <option value="alert">🚨 Cyber Alert</option>
+        <option value="fireplace">🔥 Fireplace</option>
+        <option value="aurora">🌌 Aurora Borealis</option>
+        <option value="sunset">🌅 Sunset Glow</option>
+        <option value="zen">🧘 Zen Breathe</option>
+        <option value="circadian">☀️ Circadian Day</option>
+        <option value="sleep_fade">🌙 Sleep Fade (15m)</option>
+        <option value="xmas">🎄 Xmas Classic</option>
+        <option value="rainbow">🌈 Rainbow Prism</option>
+        <option value="off">🌙 All Off</option>
+      </select>
+      <button class="btn-accent" id="allFlashBtn" onclick="flashAllLights()" title="Flash cyan notification on all FancyLink lights">🔔 Flash</button>
       <button class="btn-accent" id="batchBtn" onclick="runBatchIdentify()">Auto-Identify Nearby</button>
       <label class="toggle"><input type="checkbox" id="hideRpa" /> Hide unnamed RPAs</label>
       <input type="search" id="search" placeholder="Search MAC, name, vendor..." />
@@ -474,8 +491,9 @@ function renderQuickControls(d) {
     `;
   } else if (p === 'silabs_light') {
     const eff = d.active_effect;
-    const xmasBanner = eff && eff.effect === 'xmas'
-      ? `<div class="cmd-out" style="color:#86efac;margin-bottom:8px">🎄 Xmas Color Cycle ACTIVE · ${esc(eff.current_color || 'Starting...')} · steps: ${eff.steps || 0} ${eff.connected ? '(connected)' : '(connecting...)'}</div>`
+    const effId = eff && (eff.scene || eff.effect);
+    const xmasBanner = effId
+      ? `<div class="cmd-out" style="color:#86efac;margin-bottom:8px">${esc(eff.emoji || '✨')} ${esc(eff.scene_name || effId)} ACTIVE · ${esc(eff.current_color || 'Starting...')} · steps: ${eff.steps || 0} ${eff.connected ? '(connected)' : '(connecting...)'}</div>`
       : '';
     btns = `
       ${xmasBanner}
@@ -483,9 +501,24 @@ function renderQuickControls(d) {
         <button class="btn-primary" style="background:#f59e0b;color:#0b1020" onclick="sendCmd('${mac}','silabs_light_warm_white',{kelvin:2700,brightness:100})">☀️ Warm White (Default)</button>
         <button class="btn-emerald" onclick="sendCmd('${mac}','silabs_light_on')">Light On</button>
         <button class="btn-secondary" onclick="sendCmd('${mac}','silabs_light_off')">Light Off</button>
-        ${eff && eff.effect === 'xmas'
-          ? `<button class="btn-secondary" style="border-color:#ef4444;color:#fca5a5" onclick="sendCmd('${mac}','silabs_light_xmas_stop')">⏹ Stop Xmas</button>`
-          : `<button class="btn-emerald" onclick="sendCmd('${mac}','silabs_light_xmas_start',{interval:2.5,transition:10})">🎄 Start Xmas Cycle</button>`}
+        <button class="btn-secondary" onclick="sendCmd('${mac}','silabs_light_flash',{color:'cyan',count:2})">🔔 Flash</button>
+        ${effId
+          ? `<button class="btn-secondary" style="border-color:#ef4444;color:#fca5a5" onclick="sendCmd('${mac}','silabs_light_scene_stop')">⏹ Stop Show</button>`
+          : ''}
+      </div>
+      <div class="form-row" style="margin-bottom:8px;flex-wrap:wrap">
+        <button class="btn-secondary" onclick="sendCmd('${mac}','silabs_light_scene_start',{scene:'cyberpunk'})">⚡ Cyberpunk</button>
+        <button class="btn-secondary" onclick="sendCmd('${mac}','silabs_light_scene_start',{scene:'bladerunner'})">🌧️ Blade Runner</button>
+        <button class="btn-secondary" onclick="sendCmd('${mac}','silabs_light_scene_start',{scene:'synthwave'})">🌆 Synthwave</button>
+        <button class="btn-secondary" onclick="sendCmd('${mac}','silabs_light_scene_start',{scene:'matrix'})">💚 Matrix</button>
+        <button class="btn-secondary" onclick="sendCmd('${mac}','silabs_light_scene_start',{scene:'fireplace'})">🔥 Fireplace</button>
+        <button class="btn-secondary" onclick="sendCmd('${mac}','silabs_light_scene_start',{scene:'aurora'})">🌌 Aurora</button>
+        <button class="btn-secondary" onclick="sendCmd('${mac}','silabs_light_scene_start',{scene:'sunset'})">🌅 Sunset</button>
+        <button class="btn-secondary" onclick="sendCmd('${mac}','silabs_light_scene_start',{scene:'zen'})">🧘 Zen</button>
+        <button class="btn-secondary" onclick="sendCmd('${mac}','silabs_light_scene_start',{scene:'circadian'})">☀️ Circadian</button>
+        <button class="btn-secondary" onclick="sendCmd('${mac}','silabs_light_scene_start',{scene:'sleep_fade',duration_min:15})">🌙 Sleep 15m</button>
+        <button class="btn-secondary" onclick="sendCmd('${mac}','silabs_light_scene_start',{scene:'xmas'})">🎄 Xmas</button>
+        <button class="btn-secondary" onclick="sendCmd('${mac}','silabs_light_scene_start',{scene:'rainbow'})">🌈 Rainbow</button>
       </div>
       <div class="form-row" style="margin-bottom:8px">
         <button class="btn-secondary" onclick="sendCmd('${mac}','silabs_light_temp',{kelvin:2700})">2700K Warm</button>
@@ -500,7 +533,7 @@ function renderQuickControls(d) {
         <input type="range" id="flBri" min="1" max="100" value="100" style="width:90px"/>
         <button class="btn-secondary" onclick="sendCmd('${mac}','silabs_light_brightness',{brightness:document.getElementById('flBri').value})">Brightness</button>
       </div>
-      <div class="sub" style="margin-top:6px">Dual-radio Silabs DMP (BLE + Zigbee/Alexa): Warm White / Stop Xmas disconnects BLE cleanly so Alexa voice control works without conflict.</div>
+      <div class="sub" style="margin-top:6px">Dual-radio Silabs DMP (BLE + Zigbee/Alexa): Warm White / Stop Show disconnects BLE cleanly so Alexa voice control works without conflict.</div>
     `;
     return `
       <div class="sec">
@@ -750,7 +783,7 @@ async function sendCmd(mac, action, extra = {}) {
       body: JSON.stringify({action, ...extra})
     })).json();
     out.innerHTML = `<div class="cmd-out" style="color:${res.ok ? '#86efac' : '#fca5a5'}">${esc(JSON.stringify(res, null, 2))}</div>`;
-    if (action === 'silabs_light_xmas_start' || action === 'silabs_light_xmas_stop' || action === 'silabs_light_warm_white') {
+    if (action === 'silabs_light_xmas_start' || action === 'silabs_light_xmas_stop' || action === 'silabs_light_scene_start' || action === 'silabs_light_scene_stop' || action === 'silabs_light_warm_white') {
       await refresh();
       openDrawer(mac);
     }
@@ -758,48 +791,29 @@ async function sendCmd(mac, action, extra = {}) {
     out.innerHTML = `<div class="cmd-out" style="color:#fca5a5">Error: ${esc(e)}</div>`;
   }
 }
-async function allFancyLinkWarmWhite() {
-  const btn = document.getElementById('allWarmBtn');
-  const lights = devices.filter(d => d.controllable_profile === 'silabs_light');
-  if (!lights.length) { showToast('No FancyLink lights found.'); return; }
-  btn.disabled = true;
-  showToast(`Switching ${lights.length} FancyLink light(s) to default Warm White (2700K)...`);
+async function allFancyLinkScene(scene) {
+  showToast(`Applying ${scene} to all FancyLink lights...`);
   try {
-    const results = await Promise.all(lights.map(d =>
-      fetch('/api/command/' + encodeURIComponent(d.mac), {
-        method: 'POST', headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({action: 'silabs_light_warm_white', kelvin: 2700, brightness: 100})
-      }).then(r => r.json())
-    ));
-    const okN = results.filter(r => r.ok).length;
-    showToast(`☀️ Warm White (2700K) set on ${okN}/${lights.length} FancyLink lights (BLE released for Alexa).`);
+    const res = await (await fetch('/api/scene/all', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({scene, sync_mode: 'complementary'})
+    })).json();
+    showToast(`✨ ${scene}: ${res.ok_count || 0}/${res.total || 0} lights updated.`);
     await refresh();
   } catch (e) {
-    showToast('Warm White error: ' + e);
-  } finally {
-    btn.disabled = false;
+    showToast('Scene error: ' + e);
   }
 }
-async function allFancyLinkXmas() {
-  const btn = document.getElementById('allXmasBtn');
-  const lights = devices.filter(d => d.controllable_profile === 'silabs_light');
-  if (!lights.length) { showToast('No FancyLink lights found.'); return; }
-  btn.disabled = true;
-  showToast(`Starting synchronized Xmas color cycle on ${lights.length} FancyLink light(s)...`);
+async function flashAllLights() {
+  showToast('🔔 Flashing cyan alert on all FancyLink lights...');
   try {
-    const results = await Promise.all(lights.map((d, idx) =>
-      fetch('/api/command/' + encodeURIComponent(d.mac), {
-        method: 'POST', headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({action: 'silabs_light_xmas_start', interval: 2.5, transition: 10, phase: idx % 2})
-      }).then(r => r.json())
-    ));
-    const okN = results.filter(r => r.ok).length;
-    showToast(`🎄 Synchronized Xmas cycle started on ${okN}/${lights.length} FancyLink lights.`);
-    await refresh();
+    const res = await (await fetch('/api/notify', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({color: 'cyan', count: 2, mac: 'all'})
+    })).json();
+    showToast(`🔔 Flash alert delivered (${res.ok_count || 0}/${res.total || 0}).`);
   } catch (e) {
-    showToast('Xmas start error: ' + e);
-  } finally {
-    btn.disabled = false;
+    showToast('Flash error: ' + e);
   }
 }
 async function gattRead(mac, uuid) {

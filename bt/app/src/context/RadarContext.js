@@ -7,18 +7,39 @@ const RadarContext = createContext(null);
 
 const HUB_URL_KEY = "bt_radar_hub_url_v1";
 const POLL_MS_KEY = "bt_radar_poll_ms_v1";
+const SYNC_MODE_KEY = "bt_radar_sync_mode_v1";
+
+const FALLBACK_SCENES = [
+  { id: "cyberpunk", name: "Cyberpunk 2077", emoji: "⚡", category: "cyberpunk", swatches: ["#00f0ff", "#ff00aa", "#7b2cbf", "#ff2a85"] },
+  { id: "bladerunner", name: "Blade Runner", emoji: "🌧️", category: "cyberpunk", swatches: ["#ff7b00", "#00b4d8", "#d95d00", "#006d77"] },
+  { id: "synthwave", name: "Synthwave", emoji: "🌆", category: "cyberpunk", swatches: ["#ff5e00", "#ff007f", "#9d4edd", "#00bbf9"] },
+  { id: "matrix", name: "Matrix Rain", emoji: "💚", category: "cyberpunk", swatches: ["#00ff41", "#008f11", "#39ff14", "#003b00"] },
+  { id: "alert", name: "Cyber Alert", emoji: "🚨", category: "cyberpunk", swatches: ["#ff0022", "#990011", "#00d4ff", "#ff1e2d"] },
+  { id: "fireplace", name: "Fireplace", emoji: "🔥", category: "calm", swatches: ["#ff5400", "#ff8500", "#ffb703", "#cc3300"] },
+  { id: "aurora", name: "Aurora Borealis", emoji: "🌌", category: "calm", swatches: ["#00d9a5", "#00b4d8", "#7c3aed", "#10b981"] },
+  { id: "sunset", name: "Sunset Glow", emoji: "🌅", category: "calm", swatches: ["#ff8c42", "#ff5e78", "#ffb56b", "#9b5de5"] },
+  { id: "zen", name: "Zen Breathe", emoji: "🧘", category: "calm", swatches: ["#ffd4a3", "#ffb973", "#ffe1bd", "#ffa857"] },
+  { id: "circadian", name: "Circadian Day", emoji: "☀️", category: "calm", swatches: ["#fff4e0", "#ffe0b2", "#ffb76b", "#ff8c42"] },
+  { id: "sleep_fade", name: "Sleep Fade", emoji: "🌙", category: "calm", swatches: ["#ffbe76", "#ff9f43", "#e67e22", "#6c3a14"], default_duration_min: 15 },
+  { id: "xmas", name: "Xmas Classic", emoji: "🎄", category: "seasonal", swatches: ["#ef4444", "#10b981", "#f59e0b", "#bae6fd"] },
+  { id: "rainbow", name: "Rainbow Prism", emoji: "🌈", category: "seasonal", swatches: ["#ff2a2a", "#ffb700", "#00e676", "#2979ff"] },
+];
 
 export function RadarProvider({ children }) {
   const [hubUrl, setHubUrlState] = useState(getDefaultHubUrl());
   const [pollMs, setPollMsState] = useState(4000);
+  const [syncMode, setSyncModeState] = useState("complementary");
   const [stats, setStats] = useState(null);
   const [devices, setDevices] = useState([]);
+  const [scenes, setScenes] = useState(FALLBACK_SCENES);
+  const [schedules, setSchedules] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [error, setError] = useState("");
   const [toast, setToast] = useState("");
   const [selectedMac, setSelectedMac] = useState(null);
   const [hatchStates, setHatchStates] = useState({});
+  const [lightStates, setLightStates] = useState({});
   const toastTimer = useRef(null);
 
   const showToast = useCallback((msg) => {
@@ -34,10 +55,20 @@ export function RadarProvider({ children }) {
         if (savedUrl !== null) setHubUrlState(savedUrl);
         const savedPoll = await AsyncStorage.getItem(POLL_MS_KEY);
         if (savedPoll) setPollMsState(Math.max(2000, parseInt(savedPoll, 10) || 4000));
+        const savedSync = await AsyncStorage.getItem(SYNC_MODE_KEY);
+        if (savedSync === "mirror" || savedSync === "complementary") setSyncModeState(savedSync);
       } catch {
         // ignore storage errors
       }
     })();
+  }, []);
+
+  const toggleSyncMode = useCallback(async () => {
+    setSyncModeState((prev) => {
+      const next = prev === "mirror" ? "complementary" : "mirror";
+      AsyncStorage.setItem(SYNC_MODE_KEY, next).catch(() => {});
+      return next;
+    });
   }, []);
 
   const setHubUrl = useCallback(async (url) => {
@@ -75,9 +106,15 @@ export function RadarProvider({ children }) {
 
   useEffect(() => {
     refresh(false);
+    api.fetchScenes(hubUrl).then((d) => {
+      if (d && Array.isArray(d.scenes) && d.scenes.length) setScenes(d.scenes);
+    }).catch(() => {});
+    api.fetchSchedules(hubUrl).then((d) => {
+      if (d && Array.isArray(d.schedules)) setSchedules(d.schedules);
+    }).catch(() => {});
     const id = setInterval(() => refresh(false), pollMs);
     return () => clearInterval(id);
-  }, [refresh, pollMs]);
+  }, [refresh, pollMs, hubUrl]);
 
   const sendCommand = useCallback(
     async (mac, action, params = {}) => {
@@ -85,10 +122,16 @@ export function RadarProvider({ children }) {
       if (action === "hatch_read" && res.ok && res.state) {
         setHatchStates((prev) => ({ ...prev, [mac.toUpperCase()]: res.state }));
       }
+      if (action === "silabs_light_read" && res.ok && res.state) {
+        setLightStates((prev) => ({ ...prev, [mac.toUpperCase()]: res.state }));
+      }
       if (
         action === "silabs_light_xmas_start" ||
         action === "silabs_light_xmas_stop" ||
-        action === "silabs_light_warm_white"
+        action === "silabs_light_scene_start" ||
+        action === "silabs_light_scene_stop" ||
+        action === "silabs_light_warm_white" ||
+        action === "silabs_light_off"
       ) {
         refresh(false);
       }
@@ -97,54 +140,84 @@ export function RadarProvider({ children }) {
     [hubUrl, refresh]
   );
 
-  const allFancyLinkWarmWhite = useCallback(async () => {
-    const lights = devices.filter((d) => d.controllable_profile === "silabs_light");
-    if (!lights.length) {
-      showToast("No FancyLink lights found in mesh.");
-      return { ok: false, count: 0 };
-    }
-    showToast(`Setting ${lights.length} FancyLink light(s) to Warm White (2700K)...`);
-    const results = await Promise.all(
-      lights.map((d) =>
-        api
-          .sendDeviceCommand(hubUrl, d.mac, "silabs_light_warm_white", {
-            kelvin: 2700,
-            brightness: 100,
-          })
-          .catch((e) => ({ ok: false, error: e.message }))
-      )
-    );
-    const okCount = results.filter((r) => r.ok).length;
-    showToast(
-      `Warm White (2700K) set on ${okCount}/${lights.length} lights (BLE released for Alexa).`
-    );
-    await refresh(false);
-    return { ok: okCount === lights.length, okCount, total: lights.length };
-  }, [devices, hubUrl, refresh, showToast]);
+  const allFancyLinkScene = useCallback(
+    async (sceneId, extra = {}) => {
+      const mode = extra.sync_mode || syncMode;
+      const labelMap = {
+        warm_white: "☀️ Warm White (2700K)",
+        off: "🌙 All Off",
+        stop: "⏹ Stop Light Shows",
+      };
+      const scObj = scenes.find((s) => s.id === sceneId);
+      const nice = scObj ? `${scObj.emoji} ${scObj.name}` : labelMap[sceneId] || sceneId;
+      showToast(`Applying ${nice} to all FancyLink lights...`);
+      try {
+        const res = await api.runAllLightsScene(hubUrl, {
+          scene: sceneId,
+          sync_mode: mode,
+          ...extra,
+        });
+        const suffix =
+          sceneId === "warm_white" || sceneId === "stop" || sceneId === "off"
+            ? " (BLE released for Alexa)"
+            : ` (${mode === "mirror" ? "mirror sync" : "alternating"})`;
+        showToast(`${nice}: ${res.ok_count ?? 0}/${res.total ?? 0} lights updated${suffix}.`);
+        await refresh(false);
+        return res;
+      } catch (e) {
+        showToast(`Scene error: ${e.message}`);
+        return { ok: false, error: e.message };
+      }
+    },
+    [hubUrl, refresh, scenes, showToast, syncMode]
+  );
 
-  const allFancyLinkXmas = useCallback(async () => {
-    const lights = devices.filter((d) => d.controllable_profile === "silabs_light");
-    if (!lights.length) {
-      showToast("No FancyLink lights found in mesh.");
-      return { ok: false, count: 0 };
-    }
-    showToast(`Starting synced Xmas cycle on ${lights.length} FancyLink light(s)...`);
-    const results = await Promise.all(
-      lights.map((d, idx) =>
-        api
-          .sendDeviceCommand(hubUrl, d.mac, "silabs_light_xmas_start", {
-            interval: 2.5,
-            transition: 10,
-            phase: idx % 2,
-          })
-          .catch((e) => ({ ok: false, error: e.message }))
-      )
-    );
-    const okCount = results.filter((r) => r.ok).length;
-    showToast(`Synced Xmas cycle active on ${okCount}/${lights.length} FancyLink lights.`);
-    await refresh(false);
-    return { ok: okCount === lights.length, okCount, total: lights.length };
-  }, [devices, hubUrl, refresh, showToast]);
+  const allFancyLinkWarmWhite = useCallback(
+    () => allFancyLinkScene("warm_white", { kelvin: 2700, brightness: 100 }),
+    [allFancyLinkScene]
+  );
+
+  const allFancyLinkXmas = useCallback(
+    () => allFancyLinkScene("xmas"),
+    [allFancyLinkScene]
+  );
+
+  const flashNotify = useCallback(
+    async (opts = { color: "cyan", count: 2, mac: "all" }) => {
+      showToast(`⚡ Flashing notification (${opts.color || "cyan"})...`);
+      try {
+        const res = await api.sendNotifyFlash(hubUrl, opts);
+        showToast(
+          res.ok
+            ? `⚡ Flash alert delivered (${res.ok_count}/${res.total} lights).`
+            : `Flash alert partial/failed (${res.ok_count || 0}/${res.total || 0}).`
+        );
+        await refresh(false);
+        return res;
+      } catch (e) {
+        showToast(`Flash error: ${e.message}`);
+        return { ok: false, error: e.message };
+      }
+    },
+    [hubUrl, refresh, showToast]
+  );
+
+  const toggleSchedule = useCallback(
+    async (id, enabled) => {
+      try {
+        const res = await api.updateSchedules(hubUrl, { id, enabled });
+        if (res && Array.isArray(res.schedules)) {
+          setSchedules(res.schedules);
+        }
+        showToast(`Schedule ${enabled ? "enabled" : "disabled"}.`);
+        return res;
+      } catch (e) {
+        showToast(`Schedule update failed: ${e.message}`);
+        return { ok: false, error: e.message };
+      }
+    },
+    [hubUrl, showToast]
+  );
 
   const runBatchProbe = useCallback(async () => {
     showToast("Probing strongest nearby connectable BLE devices...");
@@ -177,9 +250,17 @@ export function RadarProvider({ children }) {
     selectedMac,
     setSelectedMac,
     hatchStates,
+    lightStates,
+    scenes,
+    schedules,
+    syncMode,
+    toggleSyncMode,
     sendCommand,
+    allFancyLinkScene,
     allFancyLinkWarmWhite,
     allFancyLinkXmas,
+    flashNotify,
+    toggleSchedule,
     runBatchProbe,
     fetchDeviceDetail: (mac) => api.fetchDeviceDetail(hubUrl, mac),
     updateDeviceMeta: async (mac, meta) => {

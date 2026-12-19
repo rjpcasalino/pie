@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import csv
+import datetime
 import glob
 import io
 import json
@@ -34,6 +36,22 @@ from decoders import (
     lookup_oui,
     rssi_proximity,
 )
+from scenes import (
+    NOTIFY_COLORS,
+    SCENES,
+    SILABS_LIGHT_STATE_UUID,
+    SILABS_LIGHT_SVC_UUID,
+    compute_scene_step,
+    decode_fancylink_state,
+    fancylink_brightness,
+    fancylink_color_xy,
+    fancylink_power,
+    fancylink_temp,
+    get_scene,
+    hex_to_cie_xy_u16,
+    list_scenes_metadata,
+    resolve_notify_color,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -46,6 +64,7 @@ LOCAL_LOCATION = os.environ.get("BT_RADAR_LOCATION", "2nd Floor")
 DATA_DIR = Path(os.environ.get("BT_RADAR_DATA_DIR", "/var/lib/bt-radar"))
 DB_PATH = DATA_DIR / "bt_radar.db"
 EFFECTS_PATH = DATA_DIR / "effects.json"
+SCHEDULES_PATH = DATA_DIR / "schedules.json"
 WEB_DIR = Path(__file__).resolve().parent
 HTTP_PORT = int(os.environ.get("BT_RADAR_HTTP_PORT", "8080"))
 HTTPS_PORT = int(os.environ.get("BT_RADAR_HTTPS_PORT", "443"))
@@ -55,8 +74,6 @@ TLS_KEY = os.environ.get("BT_RADAR_TLS_KEY", "/etc/ssl/ca/wildcard.key")
 
 SWITCHBOT_WRITE_UUID = "cba20002-224d-11e6-9fb8-0002a5d5c51b"
 GOVEE_WRITE_UUID = "00010203-0405-0607-0809-0a0b0c0d2b11"
-SILABS_LIGHT_SVC_UUID = "bae55b96-7d19-458d-970c-50613d801bc9"
-SILABS_LIGHT_STATE_UUID = "76e137ac-b15f-49d7-9c4c-e278e6492ad9"
 HATCH_CTRL_SVC_UUID = "02240001-5efd-47eb-9c1a-de53f7a2b232"
 HATCH_WRITE_UUID = "02240002-5efd-47eb-9c1a-de53f7a2b232"
 HATCH_FEEDBACK_UUID = "02260002-5efd-47eb-9c1a-de53f7a2b232"
@@ -315,48 +332,6 @@ async def _connect_with_retry(mac: str, adapter: str | None, timeout: float = 10
     raise last_err
 
 
-def _rgb_to_cie_xy_u16(r: int, g: int, b: int) -> tuple[int, int]:
-    """Convert 8-bit sRGB (0..255) to Zigbee/FancyLink CIE 1931 XY uint16 (0..65279)."""
-    def lin(c: float) -> float:
-        return ((c + 0.055) / 1.055) ** 2.4 if c > 0.04045 else c / 12.92
-
-    rl, gl, bl = lin(max(0, min(255, r)) / 255.0), lin(max(0, min(255, g)) / 255.0), lin(max(0, min(255, b)) / 255.0)
-    X = rl * 0.664511 + gl * 0.154324 + bl * 0.162028
-    Y = rl * 0.283881 + gl * 0.668433 + bl * 0.047685
-    Z = rl * 0.000088 + gl * 0.072310 + bl * 0.986039
-    s = X + Y + Z
-    if s <= 1e-6:
-        return (20480, 21560)
-    x = max(0.0, min(0.996, X / s))
-    y = max(0.0, min(0.996, Y / s))
-    return (min(65279, round(x * 65535)), min(65279, round(y * 65535)))
-
-
-def _fancylink_power(on: bool, ctrl: int = 0x03) -> bytes:
-    return bytes([ctrl, 0x06, 0x00, 0x01 if on else 0x00])
-
-
-def _fancylink_brightness(pct: int, trans: int = 4, ctrl: int = 0x03) -> bytes:
-    lvl = max(1, min(254, round(max(1, min(100, pct)) * 254 / 100)))
-    return bytes([ctrl, 0x08, 0x00, 0x00, lvl]) + max(0, min(65535, int(trans))).to_bytes(2, "little")
-
-
-def _fancylink_color_xy(x_u16: int, y_u16: int, trans: int = 4, ctrl: int = 0x03) -> bytes:
-    return (
-        bytes([ctrl, 0x00, 0x03, 0x07])
-        + max(0, min(65279, int(x_u16))).to_bytes(2, "little")
-        + max(0, min(65279, int(y_u16))).to_bytes(2, "little")
-        + max(0, min(65535, int(trans))).to_bytes(2, "little")
-    )
-
-
-def _fancylink_temp(kelvin: int, trans: int = 4, ctrl: int = 0x03) -> bytes:
-    """Zigbee ZCL Color Control (0x0300) MoveToColorTemperature (0x0A) in mireds (1,000,000 / K)."""
-    k = max(2000, min(6500, int(kelvin)))
-    mired = max(153, min(500, round(1_000_000 / k)))
-    return bytes([ctrl, 0x00, 0x03, 0x0A]) + mired.to_bytes(2, "little") + max(0, min(65535, int(trans))).to_bytes(2, "little")
-
-
 def _decode_hatch_feedback(raw: bytes) -> dict[str, Any]:
     out: dict[str, Any] = {"hex": raw.hex(), "len": len(raw)}
     if len(raw) >= 15 and raw[5] == ord("C") and raw[10] == ord("S") and raw[13] == ord("P"):
@@ -372,17 +347,6 @@ def _decode_hatch_feedback(raw: bytes) -> dict[str, Any]:
             "volume_pct": round(vol * 100 / 255),
         })
     return out
-
-
-# Vibrant Christmas palette in CIE 1931 XY (0..65279) tuned for FancyLink/Bweetech RGB LED sticks
-XMAS_PALETTE_XY: list[tuple[str, int, int]] = [
-    ("Christmas Red",   44236, 20644),  # x=0.675, y=0.315
-    ("Emerald Green",   11272, 46202),  # x=0.172, y=0.705
-    ("Warm Gold",       34078, 28508),  # x=0.520, y=0.435
-    ("Candy Cane Red",  42598, 19005),  # x=0.650, y=0.290
-    ("Pine Green",      12124, 44564),  # x=0.185, y=0.680
-    ("Snow Frost",      18678, 19988),  # x=0.285, y=0.305
-]
 
 
 class BLECoordinator:
@@ -420,11 +384,13 @@ class BLECoordinator:
             persisted = {
                 mac: {
                     "effect": info.get("effect"),
-                    "interval": info.get("interval", 2.5),
-                    "transition": info.get("transition", 10),
+                    "interval": info.get("interval"),
+                    "transition": info.get("transition"),
                     "phase": info.get("phase", 0),
+                    **({"duration_min": info["duration_min"]} if info.get("duration_min") is not None else {}),
                 }
                 for mac, info in self.active_effects.items()
+                if info.get("effect") and info.get("effect") != "sleep_fade"
             }
             EFFECTS_PATH.write_text(json.dumps(persisted, indent=2))
         except Exception as e:
@@ -436,13 +402,16 @@ class BLECoordinator:
         try:
             saved = json.loads(EFFECTS_PATH.read_text())
             for mac, cfg in saved.items():
-                if cfg.get("effect") == "xmas":
-                    log.info("Auto-resuming persisted Xmas color cycle on %s", mac)
-                    self._start_xmas_on_loop(
+                eff_id = str(cfg.get("effect") or "").strip().lower()
+                if eff_id in SCENES and eff_id != "sleep_fade":
+                    log.info("Auto-resuming persisted '%s' scene on %s", eff_id, mac)
+                    self._start_scene_on_loop(
                         mac,
-                        interval=float(cfg.get("interval", 2.5)),
-                        transition=int(cfg.get("transition", 10)),
+                        scene=eff_id,
+                        interval=cfg.get("interval"),
+                        transition=cfg.get("transition"),
                         phase=int(cfg.get("phase", 0)),
+                        duration_min=cfg.get("duration_min"),
                         persist=False,
                     )
         except Exception as e:
@@ -557,21 +526,24 @@ class BLECoordinator:
                                 continue
                             cl: BleakClient | None = None
                             try:
+                                cfg_init = self.active_effects[m]
+                                init_step = compute_scene_step(cfg_init["effect"], time.time(), cfg_init.get("started_ts", time.time()), cfg_init)
                                 cl = _make_bleak_client(dev, hci, timeout=12.0)
                                 await cl.connect()
                                 await asyncio.sleep(0.45)
-                                await cl.write_gatt_char(SILABS_LIGHT_STATE_UUID, _fancylink_power(True), response=True)
+                                await cl.write_gatt_char(SILABS_LIGHT_STATE_UUID, fancylink_power(True), response=True)
                                 await asyncio.sleep(0.35)
-                                await cl.write_gatt_char(SILABS_LIGHT_STATE_UUID, _fancylink_brightness(100, trans=2), response=True)
-                                await asyncio.sleep(0.5)
+                                await cl.write_gatt_char(SILABS_LIGHT_STATE_UUID, fancylink_brightness(init_step["brightness"], trans=2), response=True)
+                                await asyncio.sleep(0.4)
                                 clients[m] = cl
-                                self.active_effects[m]["connected"] = True
-                                self.active_effects[m]["last_error"] = ""
-                                self.active_effects[m]["_consec_err"] = 0
-                                log.info("Xmas cycle connected to %s on %s", m, hci)
+                                cfg_init["connected"] = True
+                                cfg_init["last_error"] = ""
+                                cfg_init["_consec_err"] = 0
+                                cfg_init["_last_bri"] = init_step["brightness"]
+                                log.info("Scene '%s' connected to %s on %s", cfg_init["effect"], m, hci)
                             except Exception as e:
                                 err_s = repr(e) if not str(e) else str(e)
-                                log.warning("Xmas connect failed on %s: %s", m, err_s)
+                                log.warning("Scene connect failed on %s: %s", m, err_s)
                                 self.active_effects[m]["connected"] = False
                                 self.active_effects[m]["last_error"] = err_s
                                 await _safe_disconnect(cl)
@@ -582,24 +554,46 @@ class BLECoordinator:
                     continue
 
                 # Step all connected lights in synchronized lockstep
-                interval = 2.5
+                min_interval = 2.5
+                have_interval = False
                 for m in list(clients.keys()):
                     cfg = self.active_effects.get(m)
                     cl = clients.get(m)
                     if not cfg or not cl or not cl.is_connected:
                         await _close_client(m)
                         continue
-                    interval = max(0.8, float(cfg.get("interval", 2.5)))
-                    trans = int(cfg.get("transition", 10))
-                    phase = int(cfg.get("phase", 0))
-                    slot = int(time.time() / interval) + phase
-                    cname, cx, cy = XMAS_PALETTE_XY[slot % len(XMAS_PALETTE_XY)]
-                    pkt = _fancylink_color_xy(cx, cy, trans=trans)
+                    now_ts = time.time()
+                    step = compute_scene_step(cfg["effect"], now_ts, cfg.get("started_ts", now_ts), cfg)
+                    step_iv = max(0.8, float(step.get("interval", 2.5)))
+                    min_interval = step_iv if not have_interval else min(min_interval, step_iv)
+                    have_interval = True
                     try:
+                        if step.get("done"):
+                            await cl.write_gatt_char(SILABS_LIGHT_STATE_UUID, fancylink_power(False), response=True)
+                            await _close_client(m)
+                            self.active_effects.pop(m, None)
+                            self._save_effects_state()
+                            log.info("Scene '%s' completed on %s (light powered off)", cfg["effect"], m)
+                            continue
+                        target_bri = int(step.get("brightness", 100))
+                        if cfg.get("_last_bri") != target_bri:
+                            await cl.write_gatt_char(
+                                SILABS_LIGHT_STATE_UUID,
+                                fancylink_brightness(target_bri, trans=min(int(step["transition"]), 40)),
+                                response=True,
+                            )
+                            cfg["_last_bri"] = target_bri
+                            await asyncio.sleep(0.15)
+                        if step["mode"] == "temp":
+                            pkt = fancylink_temp(int(step["kelvin"]), trans=int(step["transition"]))
+                        else:
+                            pkt = fancylink_color_xy(int(step["x"]), int(step["y"]), trans=int(step["transition"]))
                         await cl.write_gatt_char(SILABS_LIGHT_STATE_UUID, pkt, response=True)
                         cfg["connected"] = True
                         cfg["node"] = LOCAL_NODE
-                        cfg["current_color"] = cname
+                        cfg["current_color"] = step["label"]
+                        cfg["current_hex"] = step["hex"]
+                        cfg["current_brightness"] = target_bri
                         cfg["steps"] = cfg.get("steps", 0) + 1
                         cfg["last_step_ts"] = time.time()
                         cfg["last_error"] = ""
@@ -609,14 +603,14 @@ class BLECoordinator:
                         consec = int(cfg.get("_consec_err", 0)) + 1
                         cfg["_consec_err"] = consec
                         cfg["last_error"] = err_s
-                        log.warning("Xmas step error (%d) on %s: %s", consec, m, err_s)
+                        log.warning("Scene '%s' step error (%d) on %s: %s", cfg.get("effect"), consec, m, err_s)
                         if not cl.is_connected or consec >= 2:
                             await _close_client(m)
                 global_step += 1
 
                 # Align to wall-clock ticks so multi-floor lights stay in rhythm
-                next_tick = (int(time.time() / interval) + 1) * interval
-                wait_s = max(0.5, min(interval + 0.5, next_tick - time.time()))
+                next_tick = (int(time.time() / min_interval) + 1) * min_interval
+                wait_s = max(0.4, min(min_interval + 0.5, next_tick - time.time()))
                 slept = 0.0
                 while slept < wait_s:
                     if not self.active_effects or (self._effects_dirty and self._effects_dirty.is_set()):
@@ -634,34 +628,79 @@ class BLECoordinator:
         if self._effects_mgr_task is None or self._effects_mgr_task.done():
             self._effects_mgr_task = self.loop.create_task(self._effects_manager_loop())
 
-    def _start_xmas_on_loop(self, mac: str, interval: float = 2.5, transition: int = 10, phase: int = 0, persist: bool = True) -> dict[str, Any]:
+    def _start_scene_on_loop(
+        self,
+        mac: str,
+        scene: str = "xmas",
+        interval: float | None = None,
+        transition: int | None = None,
+        phase: int = 0,
+        duration_min: float | None = None,
+        persist: bool = True,
+    ) -> dict[str, Any]:
         assert self.loop is not None
         mac = mac.upper()
-        self.active_effects[mac] = {
-            "effect": "xmas",
+        sc = get_scene(scene)
+        iv = max(0.8, min(120.0, float(interval))) if interval is not None else float(sc["default_interval"])
+        tr = max(0, min(600, int(transition))) if transition is not None else int(sc["default_transition"])
+        eff_obj: dict[str, Any] = {
+            "effect": sc["id"],
+            "scene": sc["id"],
+            "scene_name": sc["name"],
+            "emoji": sc["emoji"],
+            "category": sc["category"],
             "mac": mac,
-            "interval": interval,
-            "transition": transition,
-            "phase": phase,
+            "node": LOCAL_NODE,
+            "interval": iv,
+            "transition": tr,
+            "phase": int(phase),
             "connected": False,
             "current_color": "Starting...",
+            "current_hex": sc["swatches"][0],
+            "current_brightness": 100,
             "steps": 0,
             "started_ts": time.time(),
             "last_error": "",
+            "_last_bri": None,
         }
+        if duration_min is not None:
+            eff_obj["duration_min"] = max(1.0, min(120.0, float(duration_min)))
+        elif "default_duration_min" in sc:
+            eff_obj["duration_min"] = float(sc["default_duration_min"])
+        self.active_effects[mac] = eff_obj
         self._ensure_effects_mgr()
         assert self._effects_dirty is not None
         self._effects_dirty.set()
         if persist:
             self._save_effects_state()
-        return {"ok": True, "action": "silabs_light_xmas_start", "effect": self.active_effects[mac]}
+        pub = {k: v for k, v in eff_obj.items() if not k.startswith("_")}
+        return {"ok": True, "action": "silabs_light_scene_start", "scene": sc["id"], "effect": pub}
 
-    def start_xmas(self, mac: str, interval: float = 2.5, transition: int = 10, phase: int = 0) -> dict[str, Any]:
+    def start_scene(
+        self,
+        mac: str,
+        scene: str = "xmas",
+        interval: float | None = None,
+        transition: int | None = None,
+        phase: int = 0,
+        duration_min: float | None = None,
+    ) -> dict[str, Any]:
         if not self.loop:
             return {"ok": False, "error": "BLE coordinator not initialized"}
         async def _go():
-            return self._start_xmas_on_loop(mac, interval=interval, transition=transition, phase=phase, persist=True)
+            return self._start_scene_on_loop(
+                mac,
+                scene=scene,
+                interval=interval,
+                transition=transition,
+                phase=phase,
+                duration_min=duration_min,
+                persist=True,
+            )
         return asyncio.run_coroutine_threadsafe(_go(), self.loop).result(timeout=10.0)
+
+    def start_xmas(self, mac: str, interval: float = 2.5, transition: int = 10, phase: int = 0) -> dict[str, Any]:
+        return self.start_scene(mac, scene="xmas", interval=interval, transition=transition, phase=phase)
 
     def stop_effect(self, mac: str) -> dict[str, Any]:
         mac = mac.upper()
@@ -674,7 +713,7 @@ class BLECoordinator:
                 self._effects_dirty.set()
             await asyncio.sleep(0.4)
             self._resume_scan()
-            return {"ok": True, "action": "silabs_light_xmas_stop", "mac": mac}
+            return {"ok": True, "action": "silabs_light_scene_stop", "mac": mac}
         return asyncio.run_coroutine_threadsafe(_stop(), self.loop).result(timeout=10.0)
 
     async def run_scanner_forever(self) -> None:
@@ -1542,13 +1581,22 @@ def execute_device_command(store: RadarStore, coord: BLECoordinator, mac: str, a
     if not store.ble_hci:
         return {"ok": False, "error": "No BLE adapter available"}
 
-    if action == "silabs_light_xmas_start":
-        interval = max(0.8, min(30.0, float(params.get("interval", 2.5))))
-        transition = max(0, min(50, int(params.get("transition", 10))))
+    if action in ("silabs_light_xmas_start", "silabs_light_scene_start"):
+        scene = "xmas" if action == "silabs_light_xmas_start" else str(params.get("scene") or params.get("effect") or "xmas")
+        interval = float(params["interval"]) if params.get("interval") is not None else None
+        transition = int(params["transition"]) if params.get("transition") is not None else None
         phase = int(params.get("phase", 0))
-        return coord.start_xmas(mac, interval=interval, transition=transition, phase=phase)
+        duration_min = float(params["duration_min"]) if params.get("duration_min") is not None else None
+        return coord.start_scene(
+            mac,
+            scene=scene,
+            interval=interval,
+            transition=transition,
+            phase=phase,
+            duration_min=duration_min,
+        )
 
-    if action == "silabs_light_xmas_stop":
+    if action in ("silabs_light_xmas_stop", "silabs_light_scene_stop"):
         return coord.stop_effect(mac)
 
     # Stop any active persistent effect before executing a manual light command on the same MAC
@@ -1615,6 +1663,7 @@ def execute_device_command(store: RadarStore, coord: BLECoordinator, mac: str, a
                 "silabs_light_color",
                 "silabs_light_temp",
                 "silabs_light_warm_white",
+                "silabs_light_flash",
             ):
                 target_uuid = SILABS_LIGHT_STATE_UUID
                 for svc in client.services:
@@ -1625,33 +1674,67 @@ def execute_device_command(store: RadarStore, coord: BLECoordinator, mac: str, a
                                 break
                 if action == "silabs_light_read":
                     raw = bytes(await client.read_gatt_char(target_uuid))
-                    return {"ok": True, "action": action, "uuid": target_uuid, "value": _format_gatt_value(raw)}
+                    return {
+                        "ok": True,
+                        "action": action,
+                        "uuid": target_uuid,
+                        "value": _format_gatt_value(raw),
+                        "state": decode_fancylink_state(raw),
+                    }
+                if action == "silabs_light_flash":
+                    hx, (fx, fy) = resolve_notify_color(params.get("color", "cyan"))
+                    count = max(1, min(5, int(params.get("count", 2))))
+                    bri = max(20, min(100, int(params.get("brightness", 100))))
+                    orig_state: dict[str, Any] = {}
+                    try:
+                        orig_raw = bytes(await client.read_gatt_char(target_uuid))
+                        orig_state = decode_fancylink_state(orig_raw)
+                    except Exception:
+                        pass
+                    await client.write_gatt_char(target_uuid, fancylink_power(True), response=True)
+                    await asyncio.sleep(0.12)
+                    await client.write_gatt_char(target_uuid, fancylink_color_xy(fx, fy, trans=1), response=True)
+                    for idx in range(count):
+                        await client.write_gatt_char(target_uuid, fancylink_brightness(bri, trans=1), response=True)
+                        await asyncio.sleep(0.28)
+                        await client.write_gatt_char(target_uuid, fancylink_brightness(15, trans=1), response=True)
+                        await asyncio.sleep(0.22 if idx + 1 < count else 0.15)
+                    if orig_state and params.get("restore", True):
+                        if orig_state.get("power") == "off":
+                            await client.write_gatt_char(target_uuid, fancylink_power(False), response=True)
+                        else:
+                            orig_bri = max(1, int(orig_state.get("brightness_pct", 100)))
+                            await client.write_gatt_char(target_uuid, fancylink_brightness(orig_bri, trans=2), response=True)
+                            await asyncio.sleep(0.15)
+                            if orig_state.get("mode") == "ct" and orig_state.get("kelvin"):
+                                await client.write_gatt_char(target_uuid, fancylink_temp(int(orig_state["kelvin"]), trans=3), response=True)
+                            elif orig_state.get("cie_x") or orig_state.get("cie_y"):
+                                await client.write_gatt_char(target_uuid, fancylink_color_xy(int(orig_state["cie_x"]), int(orig_state["cie_y"]), trans=3), response=True)
+                    return {"ok": True, "action": action, "color": hx, "count": count, "restored": bool(orig_state and params.get("restore", True))}
                 if action == "silabs_light_warm_white":
                     kelvin = int(params.get("kelvin", 2700))
                     bri = int(params.get("brightness", 100))
                     trans = int(params.get("transition", 4))
-                    await client.write_gatt_char(target_uuid, _fancylink_power(True), response=True)
+                    await client.write_gatt_char(target_uuid, fancylink_power(True), response=True)
                     await asyncio.sleep(0.25)
-                    await client.write_gatt_char(target_uuid, _fancylink_brightness(bri, trans=2), response=True)
+                    await client.write_gatt_char(target_uuid, fancylink_brightness(bri, trans=2), response=True)
                     await asyncio.sleep(0.3)
-                    pkt = _fancylink_temp(kelvin, trans=trans)
+                    pkt = fancylink_temp(kelvin, trans=trans)
                     await client.write_gatt_char(target_uuid, pkt, response=True)
                     return {"ok": True, "action": action, "kelvin": kelvin, "brightness": bri, "uuid": target_uuid, "sent_hex": pkt.hex()}
                 if action == "silabs_light_on":
-                    pkt = _fancylink_power(True)
+                    pkt = fancylink_power(True)
                 elif action == "silabs_light_off":
-                    pkt = _fancylink_power(False)
+                    pkt = fancylink_power(False)
                 elif action == "silabs_light_brightness":
                     pct = int(params.get("brightness", 100))
-                    pkt = _fancylink_brightness(pct, trans=int(params.get("transition", 4)))
+                    pkt = fancylink_brightness(pct, trans=int(params.get("transition", 4)))
                 elif action == "silabs_light_temp":
                     kelvin = int(params.get("kelvin", 2700))
-                    pkt = _fancylink_temp(kelvin, trans=int(params.get("transition", 4)))
+                    pkt = fancylink_temp(kelvin, trans=int(params.get("transition", 4)))
                 else:
-                    hex_col = str(params.get("color", "#ffd4a3")).lstrip("#")
-                    r, g, b = int(hex_col[0:2], 16), int(hex_col[2:4], 16), int(hex_col[4:6], 16)
-                    xu, yu = _rgb_to_cie_xy_u16(r, g, b)
-                    pkt = _fancylink_color_xy(xu, yu, trans=int(params.get("transition", 4)))
+                    xu, yu = hex_to_cie_xy_u16(str(params.get("color", "#ffd4a3")))
+                    pkt = fancylink_color_xy(xu, yu, trans=int(params.get("transition", 4)))
                 await client.write_gatt_char(target_uuid, pkt, response=True)
                 return {"ok": True, "action": action, "uuid": target_uuid, "sent_hex": pkt.hex()}
 
@@ -1720,7 +1803,7 @@ def _merged_active_effects(store: RadarStore, coord: BLECoordinator) -> dict[str
     now = time.time()
     out: dict[str, dict[str, Any]] = {}
     for m, eff in coord.active_effects.items():
-        e = dict(eff)
+        e = {k: v for k, v in eff.items() if not k.startswith("_")}
         e.setdefault("node", LOCAL_NODE)
         out[m] = e
     with store.lock:
@@ -1728,7 +1811,7 @@ def _merged_active_effects(store: RadarStore, coord: BLECoordinator) -> dict[str
             if (now - float(sat.get("last_seen", 0))) > 45.0:
                 continue
             for m, eff in (sat.get("active_effects") or {}).items():
-                e = dict(eff)
+                e = {k: v for k, v in eff.items() if not k.startswith("_")}
                 e.setdefault("node", sat["node"])
                 out[m.upper()] = e
     return out
@@ -1860,7 +1943,285 @@ def _stop_effect_on_other_nodes(
             and mac in {k.upper() for k in (s.get("active_effects") or {}).keys()}
         ]
     for sat in sats:
-        _proxy_satellite_post(sat, f"/command/{urllib.parse.quote(mac)}", {"action": "silabs_light_xmas_stop"}, timeout=12.0)
+        _proxy_satellite_post(sat, f"/command/{urllib.parse.quote(mac)}", {"action": "silabs_light_scene_stop"}, timeout=12.0)
+
+
+def _list_fancylink_lights(store: RadarStore) -> list[dict[str, Any]]:
+    devs = store.list_devices(controllable_only=True, limit=100)
+    lights = [d for d in devs if d.get("controllable_profile") == "silabs_light"]
+    lights.sort(key=lambda d: d["mac"])
+    return lights
+
+
+def _dispatch_light_command(store: RadarStore, coord: BLECoordinator, mac: str, body: dict[str, Any]) -> dict[str, Any]:
+    mac = mac.upper()
+    action = str(body.get("action", ""))
+    if action in ("silabs_light_xmas_stop", "silabs_light_scene_stop"):
+        _stop_effect_on_other_nodes(store, coord, mac, keep_node=None)
+        return {"ok": True, "action": action, "mac": mac, "routed_node": "mesh"}
+    is_scene_start = action in ("silabs_light_xmas_start", "silabs_light_scene_start")
+    if action.startswith("silabs_light_") and not is_scene_start:
+        _stop_effect_on_other_nodes(store, coord, mac, keep_node=None)
+    res = _execute_with_failover(
+        store, coord, mac, body.get("node"),
+        local_fn=lambda: execute_device_command(store, coord, mac, action, body),
+        sat_path=f"/command/{urllib.parse.quote(mac)}",
+        body=body,
+        timeout=30.0,
+        max_nodes=1 if is_scene_start else 3,
+    )
+    if is_scene_start and res.get("ok"):
+        _stop_effect_on_other_nodes(store, coord, mac, keep_node=res.get("routed_node"))
+    return res
+
+
+def _run_all_lights_scene(store: RadarStore, coord: BLECoordinator, body: dict[str, Any]) -> dict[str, Any]:
+    scene = str(body.get("scene") or "warm_white").strip().lower()
+    sync_mode = str(body.get("sync_mode") or "complementary").strip().lower()
+    lights = _list_fancylink_lights(store)
+    if not lights:
+        return {"ok": False, "error": "No FancyLink lights found in mesh", "total": 0, "ok_count": 0, "results": []}
+
+    def _one(idx: int, d: dict[str, Any]) -> dict[str, Any]:
+        mac = d["mac"]
+        if scene == "warm_white":
+            cmd_body = {
+                "action": "silabs_light_warm_white",
+                "kelvin": int(body.get("kelvin", 2700)),
+                "brightness": int(body.get("brightness", 100)),
+            }
+        elif scene == "off":
+            cmd_body = {"action": "silabs_light_off"}
+        elif scene == "stop":
+            cmd_body = {"action": "silabs_light_scene_stop"}
+        else:
+            phase = 0 if sync_mode == "mirror" else (idx % 2)
+            cmd_body = {
+                "action": "silabs_light_scene_start",
+                "scene": scene,
+                "phase": phase,
+            }
+            if body.get("interval") is not None:
+                cmd_body["interval"] = float(body["interval"])
+            if body.get("transition") is not None:
+                cmd_body["transition"] = int(body["transition"])
+            if body.get("duration_min") is not None:
+                cmd_body["duration_min"] = float(body["duration_min"])
+        res = _dispatch_light_command(store, coord, mac, cmd_body)
+        return {"mac": mac, "label": d.get("label") or d.get("name") or mac, **res}
+
+    with ThreadPoolExecutor(max_workers=min(6, len(lights))) as ex:
+        futs = [ex.submit(_one, idx, d) for idx, d in enumerate(lights)]
+        results = [f.result() for f in futs]
+
+    ok_count = sum(1 for r in results if r.get("ok"))
+    return {
+        "ok": ok_count == len(lights),
+        "scene": scene,
+        "sync_mode": sync_mode,
+        "ok_count": ok_count,
+        "total": len(lights),
+        "results": results,
+    }
+
+
+def _run_notify_flash(store: RadarStore, coord: BLECoordinator, body: dict[str, Any]) -> dict[str, Any]:
+    color = str(body.get("color") or "cyan")
+    count = max(1, min(5, int(body.get("count", 2))))
+    brightness = max(20, min(100, int(body.get("brightness", 100))))
+    target_req = str(body.get("mac") or "").strip()
+    lights = _list_fancylink_lights(store)
+    if not lights:
+        return {"ok": False, "error": "No FancyLink lights found in mesh", "targets": []}
+
+    if target_req.lower() == "all":
+        targets = [d["mac"] for d in lights]
+    elif target_req:
+        targets = [target_req.upper()]
+    else:
+        # Default to Office stick if present, else first discovered FancyLink light
+        office = next((d["mac"] for d in lights if d["mac"] == "DC:8E:95:83:27:BF"), None)
+        targets = [office or lights[0]["mac"]]
+
+    active_before = _merged_active_effects(store, coord)
+
+    def _flash_one(mac: str) -> dict[str, Any]:
+        prev_eff = active_before.get(mac)
+        has_prev_scene = bool(prev_eff and prev_eff.get("effect") and prev_eff.get("effect") != "sleep_fade")
+        res = _dispatch_light_command(
+            store, coord, mac,
+            {
+                "action": "silabs_light_flash",
+                "color": color,
+                "count": count,
+                "brightness": brightness,
+                "restore": not has_prev_scene,
+            },
+        )
+        if has_prev_scene and prev_eff:
+            resume_body: dict[str, Any] = {
+                "action": "silabs_light_scene_start",
+                "scene": prev_eff["effect"],
+                "phase": int(prev_eff.get("phase", 0)),
+            }
+            if prev_eff.get("interval") is not None:
+                resume_body["interval"] = float(prev_eff["interval"])
+            if prev_eff.get("transition") is not None:
+                resume_body["transition"] = int(prev_eff["transition"])
+            if prev_eff.get("node"):
+                resume_body["node"] = prev_eff["node"]
+            _dispatch_light_command(store, coord, mac, resume_body)
+            res["resumed_scene"] = prev_eff["effect"]
+        return {"mac": mac, **res}
+
+    with ThreadPoolExecutor(max_workers=min(4, len(targets))) as ex:
+        results = list(ex.map(_flash_one, targets))
+
+    ok_count = sum(1 for r in results if r.get("ok"))
+    return {
+        "ok": ok_count == len(targets),
+        "color": color,
+        "count": count,
+        "ok_count": ok_count,
+        "total": len(targets),
+        "targets": results,
+    }
+
+
+DEFAULT_SCHEDULES: list[dict[str, Any]] = [
+    {
+        "id": "morning_circadian",
+        "name": "Morning Circadian",
+        "time": "07:30",
+        "scene": "circadian",
+        "sync_mode": "mirror",
+        "enabled": False,
+    },
+    {
+        "id": "evening_sunset",
+        "name": "Evening Sunset Glow",
+        "time": "18:30",
+        "scene": "sunset",
+        "sync_mode": "complementary",
+        "enabled": False,
+    },
+    {
+        "id": "night_cyberpunk",
+        "name": "Night Cyberpunk",
+        "time": "20:30",
+        "scene": "cyberpunk",
+        "sync_mode": "complementary",
+        "enabled": False,
+    },
+    {
+        "id": "bedtime_sleep",
+        "name": "Bedtime Sleep Fade (20m)",
+        "time": "22:30",
+        "scene": "sleep_fade",
+        "sync_mode": "mirror",
+        "duration_min": 20,
+        "enabled": False,
+    },
+]
+
+
+class ScheduleManager:
+    """Lightweight persisted HH:MM local-time light show scheduler."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.lock = threading.Lock()
+        self.schedules: list[dict[str, Any]] = []
+        self._last_fired: dict[str, str] = {}
+        self._load()
+
+    def _load(self) -> None:
+        if self.path.is_file():
+            try:
+                data = json.loads(self.path.read_text())
+                if isinstance(data, list) and data:
+                    self.schedules = data
+                    return
+            except Exception as e:
+                log.warning("Could not load schedules: %s", e)
+        self.schedules = [dict(s) for s in DEFAULT_SCHEDULES]
+
+    def _save(self) -> None:
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.path.write_text(json.dumps(self.schedules, indent=2))
+        except Exception as e:
+            log.warning("Could not save schedules: %s", e)
+
+    def list_schedules(self) -> list[dict[str, Any]]:
+        with self.lock:
+            return [dict(s) for s in self.schedules]
+
+    def update(self, body: dict[str, Any]) -> list[dict[str, Any]]:
+        with self.lock:
+            if isinstance(body.get("schedules"), list):
+                cleaned: list[dict[str, Any]] = []
+                for idx, item in enumerate(body["schedules"]):
+                    if not isinstance(item, dict):
+                        continue
+                    t_str = str(item.get("time") or "20:00").strip()
+                    if not re.fullmatch(r"\d{2}:\d{2}", t_str):
+                        continue
+                    entry = {
+                        "id": str(item.get("id") or f"sched_{idx}"),
+                        "name": str(item.get("name") or item.get("scene") or "Schedule"),
+                        "time": t_str,
+                        "scene": str(item.get("scene") or "warm_white").strip().lower(),
+                        "sync_mode": str(item.get("sync_mode") or "complementary").strip().lower(),
+                        "enabled": bool(item.get("enabled", False)),
+                    }
+                    if item.get("duration_min") is not None:
+                        entry["duration_min"] = float(item["duration_min"])
+                    cleaned.append(entry)
+                if cleaned:
+                    self.schedules = cleaned
+            elif body.get("id"):
+                sid = str(body["id"])
+                for s in self.schedules:
+                    if s["id"] == sid:
+                        if "enabled" in body:
+                            s["enabled"] = bool(body["enabled"])
+                        if "time" in body and re.fullmatch(r"\d{2}:\d{2}", str(body["time"])):
+                            s["time"] = str(body["time"])
+                        if "scene" in body:
+                            s["scene"] = str(body["scene"]).strip().lower()
+                        if "sync_mode" in body:
+                            s["sync_mode"] = str(body["sync_mode"]).strip().lower()
+                        if "duration_min" in body and body["duration_min"] is not None:
+                            s["duration_min"] = float(body["duration_min"])
+                        break
+            self._save()
+            return [dict(s) for s in self.schedules]
+
+    def check_due(self) -> list[dict[str, Any]]:
+        now = datetime.datetime.now()
+        hhmm = now.strftime("%H:%M")
+        today = now.strftime("%Y-%m-%d")
+        due: list[dict[str, Any]] = []
+        with self.lock:
+            for s in self.schedules:
+                if not s.get("enabled"):
+                    continue
+                if s.get("time") == hhmm and self._last_fired.get(s["id"]) != f"{today} {hhmm}":
+                    self._last_fired[s["id"]] = f"{today} {hhmm}"
+                    due.append(dict(s))
+        return due
+
+
+def schedule_runner_thread(store: RadarStore, coord: BLECoordinator, sched_mgr: ScheduleManager) -> None:
+    while True:
+        time.sleep(20)
+        try:
+            for s in sched_mgr.check_due():
+                log.info("Running scheduled light scene '%s' (%s -> %s)", s.get("name"), s.get("time"), s.get("scene"))
+                _run_all_lights_scene(store, coord, s)
+        except Exception as e:
+            log.warning("Schedule runner error: %s", e)
 
 
 def _execute_with_failover(
@@ -1916,7 +2277,7 @@ def _proxy_satellite_post(sat: dict[str, Any], path: str, body: dict[str, Any], 
         return {"ok": False, "routed_node": sat["node"], "error": f"Satellite {sat['node']} proxy error: {e}"}
 
 
-def make_handler(store: RadarStore, coord: BLECoordinator):
+def make_handler(store: RadarStore, coord: BLECoordinator, sched_mgr: ScheduleManager):
     legacy_bytes = (WEB_DIR / "index.html").read_bytes()
     expo_dir = (WEB_DIR / "web-dist").resolve()
     expo_index = expo_dir / "index.html"
@@ -1956,6 +2317,15 @@ def make_handler(store: RadarStore, coord: BLECoordinator):
                 st["nodes"] = _mesh_nodes_summary(store, coord)
                 st["active_effects"] = _merged_active_effects(store, coord)
                 self._send_json(st)
+                return
+            if path == "/api/scenes":
+                self._send_json({
+                    "scenes": list_scenes_metadata(),
+                    "notify_colors": NOTIFY_COLORS,
+                })
+                return
+            if path == "/api/schedules":
+                self._send_json({"schedules": sched_mgr.list_schedules()})
                 return
             if path == "/api/devices":
                 active_only = qs.get("active", ["0"])[0] == "1"
@@ -2065,25 +2435,21 @@ def make_handler(store: RadarStore, coord: BLECoordinator):
                     store.save_probe(mac, res)
                 self._send_json(res)
                 return
+            if path == "/api/scene/all":
+                res = _run_all_lights_scene(store, coord, body)
+                self._send_json(res)
+                return
+            if path == "/api/notify":
+                res = _run_notify_flash(store, coord, body)
+                self._send_json(res)
+                return
+            if path == "/api/schedules":
+                updated = sched_mgr.update(body)
+                self._send_json({"ok": True, "schedules": updated})
+                return
             if path.startswith("/api/command/"):
                 mac = urllib.parse.unquote(path[len("/api/command/"):]).strip("/")
-                action = str(body.get("action", ""))
-                if action == "silabs_light_xmas_stop":
-                    _stop_effect_on_other_nodes(store, coord, mac, keep_node=None)
-                    self._send_json({"ok": True, "action": action, "mac": mac.upper(), "routed_node": "mesh"})
-                    return
-                if action.startswith("silabs_light_") and action != "silabs_light_xmas_start":
-                    _stop_effect_on_other_nodes(store, coord, mac, keep_node=None)
-                res = _execute_with_failover(
-                    store, coord, mac, body.get("node"),
-                    local_fn=lambda: execute_device_command(store, coord, mac, action, body),
-                    sat_path=f"/command/{urllib.parse.quote(mac)}",
-                    body=body,
-                    timeout=30.0,
-                    max_nodes=1 if action == "silabs_light_xmas_start" else 3,
-                )
-                if action == "silabs_light_xmas_start" and res.get("ok"):
-                    _stop_effect_on_other_nodes(store, coord, mac, keep_node=res.get("routed_node"))
+                res = _dispatch_light_command(store, coord, mac, body)
                 self._send_json(res)
                 return
             if path.startswith("/api/gatt/") and path.endswith("/read"):
@@ -2167,11 +2533,13 @@ def main() -> None:
     log.info("Adapters: %s", adapters)
 
     coord = BLECoordinator(store)
+    sched_mgr = ScheduleManager(SCHEDULES_PATH)
 
     threading.Thread(target=persistence_loop, args=(store,), daemon=True).start()
     threading.Thread(target=classic_scanner_thread, args=(store, coord), daemon=True).start()
+    threading.Thread(target=schedule_runner_thread, args=(store, coord, sched_mgr), daemon=True).start()
 
-    handler = make_handler(store, coord)
+    handler = make_handler(store, coord, sched_mgr)
     http_srv = DualStackHTTPServer(("::", HTTP_PORT), handler)
     threading.Thread(target=http_srv.serve_forever, daemon=True).start()
     log.info("Dual-stack HTTP API & UI listening on [::]:%d", HTTP_PORT)

@@ -3,6 +3,11 @@
 let
   cfg = config.services.btSatellite;
   py = pkgs.python3.withPackages (ps: [ ps.bleak ]);
+  btSatelliteSrc = pkgs.runCommand "bt-satellite-src" { } ''
+    mkdir -p $out
+    cp ${./bt/bt_satellite.py} $out/bt_satellite.py
+    cp ${./bt/scenes.py} $out/scenes.py
+  '';
   seedScript = pkgs.writeShellScript "bt-satellite-seed" ''
     mkdir -p /var/lib/bt-satellite
     ${lib.optionalString (cfg.seedEffects != null) ''
@@ -100,7 +105,7 @@ in
       wants = [ "network-online.target" "bluetooth.service" ];
       serviceConfig = {
         ExecStartPre = "${seedScript}";
-        ExecStart = "${py}/bin/python3 ${./bt/bt_satellite.py} --node ${lib.escapeShellArg cfg.node} --location ${lib.escapeShellArg cfg.location} --adapter ${lib.escapeShellArg cfg.adapter} --hub ${lib.escapeShellArg cfg.hubUrl} --port ${toString cfg.port} --data-dir /var/lib/bt-satellite";
+        ExecStart = "${py}/bin/python3 ${btSatelliteSrc}/bt_satellite.py --node ${lib.escapeShellArg cfg.node} --location ${lib.escapeShellArg cfg.location} --adapter ${lib.escapeShellArg cfg.adapter} --hub ${lib.escapeShellArg cfg.hubUrl} --port ${toString cfg.port} --data-dir /var/lib/bt-satellite";
         Restart = "always";
         RestartSec = 5;
         LimitNOFILE = 65536;

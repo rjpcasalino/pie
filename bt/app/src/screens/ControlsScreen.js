@@ -12,17 +12,24 @@ import {
 import { COLORS, ctrlLabel, fmtAge, rssiColor } from "../theme";
 import { useRadar } from "../context/RadarContext";
 import DeviceControls from "../components/DeviceControls";
+import ScenePicker from "../components/ScenePicker";
 
 export default function ControlsScreen() {
   const { width } = useWindowDimensions();
   const isWide = width >= 880;
   const {
     devices,
+    scenes,
+    schedules,
+    syncMode,
+    toggleSyncMode,
     isRefreshing,
     refresh,
     setSelectedMac,
+    allFancyLinkScene,
     allFancyLinkWarmWhite,
-    allFancyLinkXmas,
+    flashNotify,
+    toggleSchedule,
   } = useRadar();
   const [bulkBusy, setBulkBusy] = useState("");
 
@@ -41,11 +48,22 @@ export default function ControlsScreen() {
     (d) => !d.hidden && ((d.vendor || "").includes("Hunter Douglas") || (d.name || "").startsWith("ARI:"))
   );
 
-  const runBulk = async (mode) => {
+  const activeAllScene = (() => {
+    const running = controllable
+      .filter((d) => d.controllable_profile === "silabs_light")
+      .map((l) => l.active_effect && (l.active_effect.scene || l.active_effect.effect))
+      .filter(Boolean);
+    return running.length ? running[0] : "";
+  })();
+
+  const runBulk = async (mode, extra = {}) => {
     setBulkBusy(mode);
     try {
       if (mode === "warm") await allFancyLinkWarmWhite();
-      else await allFancyLinkXmas();
+      else if (mode === "off") await allFancyLinkScene("off");
+      else if (mode === "stop") await allFancyLinkScene("stop");
+      else if (mode === "flash") await flashNotify({ color: "cyan", count: 2, mac: "all" });
+      else if (mode.startsWith("scene_")) await allFancyLinkScene(mode.slice(6), extra);
     } finally {
       setBulkBusy("");
     }
@@ -73,21 +91,60 @@ export default function ControlsScreen() {
             {bulkBusy === "warm" ? (
               <ActivityIndicator size="small" color="#0b1020" />
             ) : (
-              <Text style={styles.bulkWarmText}>☀️ All FancyLink Warm White</Text>
+              <Text style={styles.bulkWarmText}>☀️ All Warm White</Text>
             )}
           </TouchableOpacity>
           <TouchableOpacity
-            style={[styles.bulkBtn, styles.bulkXmas, !!bulkBusy && { opacity: 0.6 }]}
+            style={[styles.bulkBtn, styles.bulkFlash, !!bulkBusy && { opacity: 0.6 }]}
             disabled={!!bulkBusy}
-            onPress={() => runBulk("xmas")}
+            onPress={() => runBulk("flash")}
           >
-            {bulkBusy === "xmas" ? (
-              <ActivityIndicator size="small" color={COLORS.greenText} />
+            {bulkBusy === "flash" ? (
+              <ActivityIndicator size="small" color={COLORS.text} />
             ) : (
-              <Text style={styles.bulkXmasText}>🎄 All FancyLink Xmas Sync</Text>
+              <Text style={styles.bulkSubText}>🔔 Flash Alert</Text>
+            )}
+          </TouchableOpacity>
+          {activeAllScene ? (
+            <TouchableOpacity
+              style={[styles.bulkBtn, styles.bulkDanger, !!bulkBusy && { opacity: 0.6 }]}
+              disabled={!!bulkBusy}
+              onPress={() => runBulk("stop")}
+            >
+              {bulkBusy === "stop" ? (
+                <ActivityIndicator size="small" color={COLORS.redText} />
+              ) : (
+                <Text style={styles.bulkDangerText}>⏹ Stop All Shows</Text>
+              )}
+            </TouchableOpacity>
+          ) : null}
+          <TouchableOpacity
+            style={[styles.bulkBtn, styles.bulkOff, !!bulkBusy && { opacity: 0.6 }]}
+            disabled={!!bulkBusy}
+            onPress={() => runBulk("off")}
+          >
+            {bulkBusy === "off" ? (
+              <ActivityIndicator size="small" color={COLORS.text} />
+            ) : (
+              <Text style={styles.bulkSubText}>🌙 All Off</Text>
             )}
           </TouchableOpacity>
         </View>
+        <View style={styles.pickerDivider} />
+        <ScenePicker
+          scenes={scenes}
+          activeSceneId={activeAllScene}
+          busyKey={bulkBusy}
+          syncMode={syncMode}
+          onToggleSyncMode={toggleSyncMode}
+          compact={false}
+          onSelectScene={(sc) =>
+            runBulk(
+              `scene_${sc.id}`,
+              sc.default_duration_min ? { duration_min: sc.default_duration_min } : {}
+            )
+          }
+        />
       </View>
 
       {controllable.length === 0 ? (
@@ -124,6 +181,34 @@ export default function ControlsScreen() {
           })}
         </View>
       )}
+
+      {schedules.length > 0 ? (
+        <View style={styles.shadesCard}>
+          <Text style={styles.secTitle}>⏰ DAILY LIGHT SHOW SCHEDULES (LOCAL SEATTLE TIME)</Text>
+          <Text style={styles.shadesSub}>
+            Tap any schedule to enable or disable automatic daily scene transitions on bt.home.arpa.
+          </Text>
+          <View style={styles.shadesGrid}>
+            {schedules.map((sc) => (
+              <TouchableOpacity
+                key={sc.id}
+                style={[styles.shadeChip, sc.enabled && styles.schedActive]}
+                onPress={() => toggleSchedule(sc.id, !sc.enabled)}
+              >
+                <View style={styles.schedRow}>
+                  <Text style={styles.shadeName}>{sc.name}</Text>
+                  <Text style={[styles.schedBadge, sc.enabled ? styles.schedOn : styles.schedOff]}>
+                    {sc.enabled ? "ON" : "OFF"}
+                  </Text>
+                </View>
+                <Text style={styles.shadeMeta}>
+                  🕒 {sc.time} · scene: {sc.scene} · {sc.sync_mode || "complementary"}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        </View>
+      ) : null}
 
       {shades.length > 0 ? (
         <View style={styles.shadesCard}>
@@ -178,18 +263,27 @@ const styles = StyleSheet.create({
   bulkRow: { flexDirection: "row", flexWrap: "wrap", gap: 10, marginTop: 4 },
   bulkBtn: {
     flex: 1,
-    minWidth: 150,
-    minHeight: 44,
+    minWidth: 118,
+    minHeight: 42,
     borderRadius: 11,
     alignItems: "center",
     justifyContent: "center",
-    paddingHorizontal: 12,
+    paddingHorizontal: 10,
     borderWidth: 1,
   },
   bulkWarm: { backgroundColor: COLORS.amber, borderColor: COLORS.amber },
   bulkWarmText: { color: "#0b1020", fontWeight: "800", fontSize: 13 },
-  bulkXmas: { backgroundColor: COLORS.greenBg, borderColor: COLORS.greenBorder },
-  bulkXmasText: { color: COLORS.greenText, fontWeight: "800", fontSize: 13 },
+  bulkFlash: { backgroundColor: COLORS.panel2, borderColor: COLORS.border },
+  bulkOff: { backgroundColor: COLORS.panelDeep, borderColor: COLORS.border },
+  bulkSubText: { color: COLORS.text, fontWeight: "700", fontSize: 13 },
+  bulkDanger: { backgroundColor: COLORS.redBg, borderColor: COLORS.redBorder },
+  bulkDangerText: { color: COLORS.redText, fontWeight: "800", fontSize: 13 },
+  pickerDivider: { height: 1, backgroundColor: "rgba(37,51,88,0.65)", marginVertical: 4 },
+  schedActive: { borderColor: COLORS.greenBorder, backgroundColor: COLORS.greenBg },
+  schedRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
+  schedBadge: { fontSize: 11, fontWeight: "800", paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6, overflow: "hidden" },
+  schedOn: { color: COLORS.greenText, backgroundColor: "rgba(16,185,129,0.18)" },
+  schedOff: { color: COLORS.dim, backgroundColor: "rgba(148,163,184,0.12)" },
   grid: { gap: 14 },
   gridWide: { flexDirection: "row", flexWrap: "wrap", alignItems: "flex-start" },
   devCard: {
