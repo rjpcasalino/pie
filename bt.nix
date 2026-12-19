@@ -132,6 +132,7 @@ in
       PrivateTmp = true;
       Restart = "always";
       RestartSec = 5;
+      LimitNOFILE = 65536;
       MemoryMax = "256M";
     };
   };

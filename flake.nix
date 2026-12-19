@@ -76,6 +76,7 @@
         bufflehead = nixpkgs.lib.nixosSystem {
           modules = [
             ./bufflehead.nix
+            ./bt-satellite.nix
             determinate.nixosModules.default
           ];
         };
@@ -89,6 +90,7 @@
         zeroCool2w = nixpkgs.lib.nixosSystem {
           modules = piModules ++ [
             ./zeroCool2w.nix
+            ./bt-satellite.nix
           ];
         };
         pi3Bplus = nixpkgs.lib.nixosSystem {
@@ -102,6 +104,7 @@
           modules = piModules ++ [
             ./pi4B.nix
             ./pi-glances.nix
+            ./bt-satellite.nix
           ];
         };
         bt = nixpkgs.lib.nixosSystem {
@@ -116,6 +119,7 @@
           modules = piModules ++ [
             ./glance.nix
             ./pi-glances.nix
+            ./bt-satellite.nix
           ];
         };
       };

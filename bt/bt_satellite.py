@@ -64,6 +64,59 @@ def _make_bleak_client(mac_or_dev: Any, adapter: str | None, timeout: float = 12
         return BleakClient(mac_or_dev, adapter=adapter, timeout=timeout)
 
 
+async def _safe_disconnect(cl: BleakClient | None) -> None:
+    """Unconditionally disconnect BleakClient and close its BlueZ D-Bus socket to prevent FD leaks."""
+    if cl is None:
+        return
+    try:
+        await asyncio.wait_for(cl.disconnect(), timeout=5.0)
+    except Exception:
+        pass
+    finally:
+        backend = getattr(cl, "_backend", None)
+        bus = getattr(backend, "_bus", None) if backend is not None else None
+        if bus is not None:
+            try:
+                bus.disconnect()
+            except Exception:
+                pass
+            try:
+                backend._bus = None
+            except Exception:
+                pass
+
+
+async def _resolve_ble_target(mac: str, adapter: str, timeout: float = 4.0) -> Any:
+    try:
+        try:
+            found = await BleakScanner.find_device_by_address(mac, timeout=timeout, bluez={"adapter": adapter})
+        except TypeError:
+            found = await BleakScanner.find_device_by_address(mac, timeout=timeout, adapter=adapter)
+        if found is not None:
+            await asyncio.sleep(0.25)
+            return found
+    except Exception:
+        pass
+    return mac
+
+
+async def _connect_with_retry(mac: str, adapter: str, timeout: float = 10.0, attempts: int = 2) -> BleakClient:
+    last_err: Exception | None = None
+    for attempt in range(attempts):
+        target = await _resolve_ble_target(mac, adapter, timeout=4.0 if attempt == 0 else 5.0)
+        cl = _make_bleak_client(target, adapter, timeout=timeout)
+        try:
+            await cl.connect()
+            return cl
+        except Exception as e:
+            last_err = e
+            await _safe_disconnect(cl)
+            if attempt + 1 < attempts:
+                await asyncio.sleep(0.6)
+    assert last_err is not None
+    raise last_err
+
+
 def _make_bleak_scanner(callback, adapter: str) -> BleakScanner:
     try:
         return BleakScanner(detection_callback=callback, scanning_mode="active", bluez={"adapter": adapter})
@@ -246,12 +299,7 @@ class SatelliteAgent:
 
         async def _close_client(m: str) -> None:
             cl = clients.pop(m, None)
-            if cl is not None:
-                try:
-                    if cl.is_connected:
-                        await cl.disconnect()
-                except Exception:
-                    pass
+            await _safe_disconnect(cl)
             if m in self.active_effects:
                 self.active_effects[m]["connected"] = False
 
@@ -327,12 +375,7 @@ class SatelliteAgent:
                                 log.warning("Xmas connect failed on %s: %s", m, err_s)
                                 self.active_effects[m]["connected"] = False
                                 self.active_effects[m]["last_error"] = err_s
-                                if cl is not None:
-                                    try:
-                                        if cl.is_connected:
-                                            await cl.disconnect()
-                                    except Exception:
-                                        pass
+                                await _safe_disconnect(cl)
                                 await asyncio.sleep(0.5)
 
                 if not clients:
@@ -454,7 +497,8 @@ class SatelliteAgent:
             gatt_res: dict[str, Any] = {"services": []}
             writable_count = 0
             detected_profile = ""
-            async with _make_bleak_client(mac, self.adapter, timeout=10.0) as client:
+            client = await _connect_with_retry(mac, self.adapter, timeout=10.0, attempts=2)
+            try:
                 for svc in client.services:
                     su = svc.uuid.lower()
                     if su == SILABS_LIGHT_SVC_UUID:
@@ -499,6 +543,8 @@ class SatelliteAgent:
                                 pass
                         chars.append(ch_entry)
                     gatt_res["services"].append({"uuid": svc.uuid, "desc": svc.description, "chars": chars})
+            finally:
+                await _safe_disconnect(client)
             gatt_res["writable_count"] = writable_count
             if detected_profile:
                 gatt_res["detected_profile"] = detected_profile
@@ -537,18 +583,8 @@ class SatelliteAgent:
             self.stop_effect(mac)
 
         async def _run():
-            target: Any = mac
+            client = await _connect_with_retry(mac, self.adapter, timeout=10.0, attempts=2)
             try:
-                try:
-                    found = await BleakScanner.find_device_by_address(mac, timeout=4.0, bluez={"adapter": self.adapter})
-                except TypeError:
-                    found = await BleakScanner.find_device_by_address(mac, timeout=4.0, adapter=self.adapter)
-                if found is not None:
-                    target = found
-                    await asyncio.sleep(0.3)
-            except Exception:
-                pass
-            async with _make_bleak_client(target, self.adapter, timeout=10.0) as client:
                 if action in ("switchbot_press", "switchbot_on", "switchbot_off"):
                     cmd_map = {
                         "switchbot_press": bytes([0x57, 0x01, 0x00]),
@@ -626,6 +662,8 @@ class SatelliteAgent:
                     await client.write_gatt_char(IMMEDIATE_ALERT_UUID, data, response=False)
                     return {"ok": True, "node": self.node, "action": action, "uuid": IMMEDIATE_ALERT_UUID, "sent_hex": data.hex()}
                 return {"ok": False, "node": self.node, "error": f"Unknown action: {action}"}
+            finally:
+                await _safe_disconnect(client)
 
         try:
             return self.run_exclusive(_run(), timeout=25.0)
@@ -635,9 +673,12 @@ class SatelliteAgent:
     def gatt_read(self, mac: str, uuid: str) -> dict[str, Any]:
         mac = mac.upper()
         async def _run():
-            async with _make_bleak_client(mac, self.adapter, timeout=10.0) as client:
+            client = await _connect_with_retry(mac, self.adapter, timeout=10.0, attempts=2)
+            try:
                 raw = bytes(await client.read_gatt_char(uuid))
                 return {"ok": True, "node": self.node, "mac": mac, "uuid": uuid, "value": _format_gatt_value(raw)}
+            finally:
+                await _safe_disconnect(client)
         try:
             return self.run_exclusive(_run(), timeout=25.0)
         except Exception as e:
@@ -652,9 +693,12 @@ class SatelliteAgent:
         except ValueError as e:
             return {"ok": False, "error": f"Invalid hex: {e}"}
         async def _run():
-            async with _make_bleak_client(mac, self.adapter, timeout=10.0) as client:
+            client = await _connect_with_retry(mac, self.adapter, timeout=10.0, attempts=2)
+            try:
                 await client.write_gatt_char(uuid, data, response=response)
                 return {"ok": True, "node": self.node, "mac": mac, "uuid": uuid, "sent_hex": data.hex(), "response": response}
+            finally:
+                await _safe_disconnect(client)
         try:
             return self.run_exclusive(_run(), timeout=25.0)
         except Exception as e:

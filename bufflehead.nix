@@ -118,10 +118,11 @@
       General = {
         Name = "Bufflehead";
         ControllerMode = "dual";
-        FastConnectable = "true";
-        Experimental = "true";
+        JustWorksRepairing = "never";
+        FastConnectable = false;
+        Experimental = true;
       };
-      Policy = { AutoEnable = "true"; };
+      Policy = { AutoEnable = true; };
       LE = { EnableAdvMonInterleaveScan = "1"; };
     };
   };
@@ -1597,35 +1598,18 @@
   };
 
   ## OFFICE BLUETOOTH SATELLITE (bufflehead -> bt.home.arpa) + OFFICE FANCYLINK XMAS SHOW
-  systemd.services.bt-satellite = let
-    py = pkgs.python3.withPackages (ps: [ ps.bleak ]);
-    seedScript = pkgs.writeShellScript "bt-satellite-seed" ''
-      mkdir -p /var/lib/bt-satellite
-      if [ ! -f /var/lib/bt-satellite/effects.json ]; then
-        cat > /var/lib/bt-satellite/effects.json <<'EOF'
-{
-  "DC:8E:95:83:27:BF": {
-    "effect": "xmas",
-    "interval": 2.5,
-    "transition": 10,
-    "phase": 1
-  }
-}
-EOF
-      fi
-      sleep 2
-    '';
-  in {
-    description = "Bluetooth Radar Satellite Agent (Office -> bt.home.arpa)";
-    wantedBy = [ "multi-user.target" ];
-    after = [ "network-online.target" "bluetooth.service" ];
-    wants = [ "network-online.target" "bluetooth.service" ];
-    serviceConfig = {
-      ExecStartPre = "${seedScript}";
-      ExecStart = "${py}/bin/python3 ${./bt/bt_satellite.py} --node bufflehead --location Office --adapter hci0 --hub http://bt.home.arpa:8080 --port 8081 --data-dir /var/lib/bt-satellite";
-      Restart = "always";
-      RestartSec = 5;
-      MemoryMax = "128M";
+  services.btSatellite = {
+    enable = true;
+    node = "bufflehead";
+    location = "Office";
+    memoryMax = "128M";
+    seedEffects = {
+      "DC:8E:95:83:27:BF" = {
+        effect = "xmas";
+        interval = 2.5;
+        transition = 10;
+        phase = 1;
+      };
     };
   };
 

@@ -259,6 +259,62 @@ def _make_bleak_client(mac_or_dev: Any, adapter: str | None, timeout: float = 10
         return BleakClient(mac_or_dev, adapter=adapter, timeout=timeout)
 
 
+async def _safe_disconnect(cl: BleakClient | None) -> None:
+    """Unconditionally disconnect BleakClient and close its BlueZ D-Bus socket to prevent FD leaks."""
+    if cl is None:
+        return
+    try:
+        await asyncio.wait_for(cl.disconnect(), timeout=5.0)
+    except Exception:
+        pass
+    finally:
+        backend = getattr(cl, "_backend", None)
+        bus = getattr(backend, "_bus", None) if backend is not None else None
+        if bus is not None:
+            try:
+                bus.disconnect()
+            except Exception:
+                pass
+            try:
+                backend._bus = None
+            except Exception:
+                pass
+
+
+async def _resolve_ble_target(mac: str, adapter: str | None, timeout: float = 4.0) -> Any:
+    try:
+        if adapter:
+            try:
+                found = await BleakScanner.find_device_by_address(mac, timeout=timeout, bluez={"adapter": adapter})
+            except TypeError:
+                found = await BleakScanner.find_device_by_address(mac, timeout=timeout, adapter=adapter)
+        else:
+            found = await BleakScanner.find_device_by_address(mac, timeout=timeout)
+        if found is not None:
+            await asyncio.sleep(0.25)
+            return found
+    except Exception:
+        pass
+    return mac
+
+
+async def _connect_with_retry(mac: str, adapter: str | None, timeout: float = 10.0, attempts: int = 2) -> BleakClient:
+    last_err: Exception | None = None
+    for attempt in range(attempts):
+        target = await _resolve_ble_target(mac, adapter, timeout=4.0 if attempt == 0 else 5.0)
+        cl = _make_bleak_client(target, adapter, timeout=timeout)
+        try:
+            await cl.connect()
+            return cl
+        except Exception as e:
+            last_err = e
+            await _safe_disconnect(cl)
+            if attempt + 1 < attempts:
+                await asyncio.sleep(0.6)
+    assert last_err is not None
+    raise last_err
+
+
 def _rgb_to_cie_xy_u16(r: int, g: int, b: int) -> tuple[int, int]:
     """Convert 8-bit sRGB (0..255) to Zigbee/FancyLink CIE 1931 XY uint16 (0..65279)."""
     def lin(c: float) -> float:
@@ -420,12 +476,7 @@ class BLECoordinator:
 
         async def _close_client(m: str) -> None:
             cl = clients.pop(m, None)
-            if cl is not None:
-                try:
-                    if cl.is_connected:
-                        await cl.disconnect()
-                except Exception:
-                    pass
+            await _safe_disconnect(cl)
             if m in self.active_effects:
                 self.active_effects[m]["connected"] = False
 
@@ -523,12 +574,7 @@ class BLECoordinator:
                                 log.warning("Xmas connect failed on %s: %s", m, err_s)
                                 self.active_effects[m]["connected"] = False
                                 self.active_effects[m]["last_error"] = err_s
-                                if cl is not None:
-                                    try:
-                                        if cl.is_connected:
-                                            await cl.disconnect()
-                                    except Exception:
-                                        pass
+                                await _safe_disconnect(cl)
                                 await asyncio.sleep(0.5)
 
                 if not clients:
@@ -1299,7 +1345,8 @@ async def _gatt_probe_async(mac: str, adapter: str, timeout: float = 10.0) -> di
     gatt_res: dict[str, Any] = {"services": []}
     writable_count = 0
     detected_profile = ""
-    async with _make_bleak_client(mac, adapter, timeout=timeout) as client:
+    client = await _connect_with_retry(mac, adapter, timeout=timeout, attempts=2)
+    try:
         for svc in client.services:
             su = svc.uuid.lower()
             if su == SILABS_LIGHT_SVC_UUID:
@@ -1344,6 +1391,8 @@ async def _gatt_probe_async(mac: str, adapter: str, timeout: float = 10.0) -> di
                         pass
                 chars.append(ch_entry)
             gatt_res["services"].append({"uuid": svc.uuid, "desc": svc.description, "chars": chars})
+    finally:
+        await _safe_disconnect(client)
     gatt_res["writable_count"] = writable_count
     if detected_profile:
         gatt_res["detected_profile"] = detected_profile
@@ -1493,18 +1542,8 @@ def execute_device_command(store: RadarStore, coord: BLECoordinator, mac: str, a
 
     async def _run() -> dict[str, Any]:
         hci = store.ble_hci or coord.refresh_ble_adapter()
-        target: Any = mac
+        client = await _connect_with_retry(mac, hci, timeout=10.0, attempts=2)
         try:
-            try:
-                found = await BleakScanner.find_device_by_address(mac, timeout=4.0, bluez={"adapter": hci})
-            except TypeError:
-                found = await BleakScanner.find_device_by_address(mac, timeout=4.0, adapter=hci)
-            if found is not None:
-                target = found
-                await asyncio.sleep(0.3)
-        except Exception:
-            pass
-        async with _make_bleak_client(target, hci, timeout=10.0) as client:
             if action in ("switchbot_press", "switchbot_on", "switchbot_off"):
                 cmd_map = {
                     "switchbot_press": bytes([0x57, 0x01, 0x00]),
@@ -1608,6 +1647,8 @@ def execute_device_command(store: RadarStore, coord: BLECoordinator, mac: str, a
                 return {"ok": True, "action": action, "uuid": IMMEDIATE_ALERT_UUID, "sent_hex": data.hex()}
 
             return {"ok": False, "error": f"Unknown action: {action}"}
+        finally:
+            await _safe_disconnect(client)
 
     try:
         return coord.run_exclusive(_run(), timeout=25.0)
@@ -1621,9 +1662,12 @@ def gatt_read_char(store: RadarStore, coord: BLECoordinator, mac: str, uuid: str
         return {"ok": False, "error": "No BLE adapter available"}
 
     async def _run() -> dict[str, Any]:
-        async with _make_bleak_client(mac, store.ble_hci, timeout=10.0) as client:
+        client = await _connect_with_retry(mac, store.ble_hci, timeout=10.0, attempts=2)
+        try:
             raw = bytes(await client.read_gatt_char(uuid))
             return {"ok": True, "mac": mac, "uuid": uuid, "value": _format_gatt_value(raw)}
+        finally:
+            await _safe_disconnect(client)
 
     try:
         return coord.run_exclusive(_run(), timeout=25.0)
@@ -1644,9 +1688,12 @@ def gatt_write_char(store: RadarStore, coord: BLECoordinator, mac: str, uuid: st
         return {"ok": False, "error": f"Invalid hex: {e}"}
 
     async def _run() -> dict[str, Any]:
-        async with _make_bleak_client(mac, store.ble_hci, timeout=10.0) as client:
+        client = await _connect_with_retry(mac, store.ble_hci, timeout=10.0, attempts=2)
+        try:
             await client.write_gatt_char(uuid, data, response=response)
             return {"ok": True, "mac": mac, "uuid": uuid, "sent_hex": data.hex(), "response": response}
+        finally:
+            await _safe_disconnect(client)
 
     try:
         return coord.run_exclusive(_run(), timeout=25.0)
@@ -1703,45 +1750,137 @@ def _mesh_nodes_summary(store: RadarStore, coord: BLECoordinator) -> list[dict[s
     return nodes
 
 
-def _select_target_satellite(store: RadarStore, coord: BLECoordinator, mac: str, requested_node: str | None = None) -> dict[str, Any] | None:
-    """Return remote satellite dict if operation for mac should be proxied, else None for local bt."""
+def _rank_target_nodes(
+    store: RadarStore,
+    coord: BLECoordinator,
+    mac: str,
+    requested_node: str | None = None,
+) -> list[dict[str, Any] | None]:
+    """Return ordered candidate nodes (None = local bt hub, dict = online satellite) for mac."""
     mac = mac.upper()
     now = time.time()
     with store.lock:
         online_sats = {
-            n: s for n, s in store.satellites.items()
+            n: dict(s)
+            for n, s in store.satellites.items()
             if (now - float(s.get("last_seen", 0))) <= 45.0
         }
         if requested_node:
             if requested_node == LOCAL_NODE:
-                return None
-            return online_sats.get(requested_node)
+                return [None]
+            sat = online_sats.get(requested_node)
+            return [sat] if sat else []
 
-        # If an online satellite currently owns an active effect on this MAC, route there
+        ordered: list[str] = []
+        seen: set[str] = set()
+
+        def _add(n: str) -> None:
+            if n not in seen and (n == LOCAL_NODE or n in online_sats):
+                seen.add(n)
+                ordered.append(n)
+
+        # 1. Active effect owner first
         for n, s in online_sats.items():
             if mac in {k.upper() for k in (s.get("active_effects") or {}).keys()}:
-                return s
+                _add(n)
         if mac in coord.active_effects:
-            return None
+            _add(LOCAL_NODE)
 
-        # Pick strongest recent RSSI among online nodes (local bt vs satellites)
+        # 2. Recent sightings (<= 300s) sorted by strongest RSSI
         d = store.devices.get(mac)
-        if not d:
-            return None
-        nodes_map = (d.get("details") or {}).get("nodes") or {}
-        candidates: list[tuple[int, int, str]] = []
+        nodes_map = ((d.get("details") or {}).get("nodes") or {}) if d else {}
+        recent: list[tuple[int, int, str]] = []
+        older: list[tuple[int, float, str]] = []
         for n, info in nodes_map.items():
             if info.get("rssi") is None:
                 continue
-            age = now - float(info.get("ts", 0))
-            if age > 300.0:
+            if n != LOCAL_NODE and n not in online_sats:
                 continue
-            if n == LOCAL_NODE or n in online_sats:
-                candidates.append((int(info["rssi"]), 1 if n == LOCAL_NODE else 0, n))
-        if not candidates:
-            return None
-        best_n = max(candidates)[2]
-        return None if best_n == LOCAL_NODE else online_sats.get(best_n)
+            ts = float(info.get("ts", 0))
+            age = now - ts
+            if age <= 300.0:
+                recent.append((int(info["rssi"]), 1 if n == LOCAL_NODE else 0, n))
+            else:
+                older.append((int(info["rssi"]), ts, n))
+        for _, _, n in sorted(recent, reverse=True):
+            _add(n)
+        for _, _, n in sorted(older, reverse=True):
+            _add(n)
+
+        # 3. Remaining online nodes as failover (idle nodes before effect-busy nodes)
+        remaining: list[tuple[int, int, str]] = []
+        for n, s in online_sats.items():
+            if n not in seen:
+                busy = 1 if (s.get("active_effects") or {}) else 0
+                remaining.append((busy, 0, n))
+        if LOCAL_NODE not in seen:
+            busy = 1 if coord.active_effects else 0
+            remaining.append((busy, 1, LOCAL_NODE))
+        for _, _, n in sorted(remaining):
+            _add(n)
+
+        return [None if n == LOCAL_NODE else online_sats[n] for n in ordered]
+
+
+def _stop_effect_on_other_nodes(
+    store: RadarStore,
+    coord: BLECoordinator,
+    mac: str,
+    keep_node: str | None = None,
+) -> None:
+    """Stop any active effect for mac on nodes other than keep_node so two radios never collide."""
+    mac = mac.upper()
+    now = time.time()
+    if keep_node != LOCAL_NODE and mac in coord.active_effects:
+        try:
+            coord.stop_effect(mac)
+        except Exception:
+            pass
+    with store.lock:
+        sats = [
+            dict(s)
+            for n, s in store.satellites.items()
+            if n != keep_node
+            and (now - float(s.get("last_seen", 0))) <= 45.0
+            and mac in {k.upper() for k in (s.get("active_effects") or {}).keys()}
+        ]
+    for sat in sats:
+        _proxy_satellite_post(sat, f"/command/{urllib.parse.quote(mac)}", {"action": "silabs_light_xmas_stop"}, timeout=12.0)
+
+
+def _execute_with_failover(
+    store: RadarStore,
+    coord: BLECoordinator,
+    mac: str,
+    requested_node: str | None,
+    local_fn,
+    sat_path: str,
+    body: dict[str, Any],
+    timeout: float = 30.0,
+    max_nodes: int = 3,
+) -> dict[str, Any]:
+    candidates = _rank_target_nodes(store, coord, mac, requested_node)
+    if not candidates:
+        return {"ok": False, "error": f"Requested node '{requested_node}' is offline"}
+    tried: list[str] = []
+    last_res: dict[str, Any] = {"ok": False, "error": "No online nodes available"}
+    for target in candidates[: max(1, max_nodes)]:
+        node_name = LOCAL_NODE if target is None else target["node"]
+        tried.append(node_name)
+        if target is None:
+            res = local_fn()
+            if isinstance(res, dict):
+                res.setdefault("routed_node", LOCAL_NODE)
+        else:
+            res = _proxy_satellite_post(target, sat_path, body, timeout=timeout)
+        if isinstance(res, dict) and res.get("ok"):
+            res["tried_nodes"] = tried
+            return res
+        if isinstance(res, dict):
+            last_res = res
+        log.info("Node %s failed for %s (%s); trying next candidate if any", node_name, mac, last_res.get("error") or last_res.get("gatt_error"))
+    last_res["tried_nodes"] = tried
+    return last_res
 
 
 def _proxy_satellite_post(sat: dict[str, Any], path: str, body: dict[str, Any], timeout: float = 35.0) -> dict[str, Any]:
@@ -1900,50 +2039,63 @@ def make_handler(store: RadarStore, coord: BLECoordinator):
                 return
             if path.startswith("/api/probe/"):
                 mac = urllib.parse.unquote(path[len("/api/probe/"):]).strip("/")
-                sat = _select_target_satellite(store, coord, mac, body.get("node"))
-                if sat:
-                    res = _proxy_satellite_post(sat, f"/probe/{urllib.parse.quote(mac)}", body, timeout=35.0)
-                    if res.get("ok"):
-                        store.save_probe(mac, res)
-                else:
-                    res = probe_device(store, coord, mac)
-                    res.setdefault("routed_node", LOCAL_NODE)
+                res = _execute_with_failover(
+                    store, coord, mac, body.get("node"),
+                    local_fn=lambda: probe_device(store, coord, mac),
+                    sat_path=f"/probe/{urllib.parse.quote(mac)}",
+                    body=body,
+                    timeout=35.0,
+                )
+                if res.get("ok") and res.get("routed_node") != LOCAL_NODE:
+                    store.save_probe(mac, res)
                 self._send_json(res)
                 return
             if path.startswith("/api/command/"):
                 mac = urllib.parse.unquote(path[len("/api/command/"):]).strip("/")
                 action = str(body.get("action", ""))
-                sat = _select_target_satellite(store, coord, mac, body.get("node"))
-                if sat:
-                    res = _proxy_satellite_post(sat, f"/command/{urllib.parse.quote(mac)}", body, timeout=30.0)
-                else:
-                    res = execute_device_command(store, coord, mac, action, body)
-                    res.setdefault("routed_node", LOCAL_NODE)
+                if action == "silabs_light_xmas_stop":
+                    _stop_effect_on_other_nodes(store, coord, mac, keep_node=None)
+                    self._send_json({"ok": True, "action": action, "mac": mac.upper(), "routed_node": "mesh"})
+                    return
+                if action.startswith("silabs_light_") and action != "silabs_light_xmas_start":
+                    _stop_effect_on_other_nodes(store, coord, mac, keep_node=None)
+                res = _execute_with_failover(
+                    store, coord, mac, body.get("node"),
+                    local_fn=lambda: execute_device_command(store, coord, mac, action, body),
+                    sat_path=f"/command/{urllib.parse.quote(mac)}",
+                    body=body,
+                    timeout=30.0,
+                    max_nodes=1 if action == "silabs_light_xmas_start" else 3,
+                )
+                if action == "silabs_light_xmas_start" and res.get("ok"):
+                    _stop_effect_on_other_nodes(store, coord, mac, keep_node=res.get("routed_node"))
                 self._send_json(res)
                 return
             if path.startswith("/api/gatt/") and path.endswith("/read"):
                 mac = urllib.parse.unquote(path[len("/api/gatt/") : -len("/read")]).strip("/")
-                sat = _select_target_satellite(store, coord, mac, body.get("node"))
-                if sat:
-                    res = _proxy_satellite_post(sat, f"/gatt/{urllib.parse.quote(mac)}/read", body, timeout=30.0)
-                else:
-                    res = gatt_read_char(store, coord, mac, str(body.get("uuid", "")))
-                    res.setdefault("routed_node", LOCAL_NODE)
+                res = _execute_with_failover(
+                    store, coord, mac, body.get("node"),
+                    local_fn=lambda: gatt_read_char(store, coord, mac, str(body.get("uuid", ""))),
+                    sat_path=f"/gatt/{urllib.parse.quote(mac)}/read",
+                    body=body,
+                    timeout=30.0,
+                )
                 self._send_json(res)
                 return
             if path.startswith("/api/gatt/") and path.endswith("/write"):
                 mac = urllib.parse.unquote(path[len("/api/gatt/") : -len("/write")]).strip("/")
-                sat = _select_target_satellite(store, coord, mac, body.get("node"))
-                if sat:
-                    res = _proxy_satellite_post(sat, f"/gatt/{urllib.parse.quote(mac)}/write", body, timeout=30.0)
-                else:
-                    res = gatt_write_char(
+                res = _execute_with_failover(
+                    store, coord, mac, body.get("node"),
+                    local_fn=lambda: gatt_write_char(
                         store, coord, mac,
                         str(body.get("uuid", "")),
                         str(body.get("hex", "")),
                         bool(body.get("response", False)),
-                    )
-                    res.setdefault("routed_node", LOCAL_NODE)
+                    ),
+                    sat_path=f"/gatt/{urllib.parse.quote(mac)}/write",
+                    body=body,
+                    timeout=30.0,
+                )
                 self._send_json(res)
                 return
             self._send_json({"error": "not found"}, 404)

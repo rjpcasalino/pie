@@ -120,6 +120,14 @@ in
     };
   };
 
+  # Bluetooth Radar satellite (mesh node -> bt.home.arpa)
+  services.btSatellite = {
+    enable = true;
+    node = "glance";
+    location = "Glance";
+    memoryMax = "96M";
+  };
+
   environment.systemPackages = with pkgs; [
     vim
     tmux

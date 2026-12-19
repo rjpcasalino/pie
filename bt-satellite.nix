@@ -1,0 +1,99 @@
+{ config, lib, pkgs, ... }:
+
+let
+  cfg = config.services.btSatellite;
+  py = pkgs.python3.withPackages (ps: [ ps.bleak ]);
+  seedScript = pkgs.writeShellScript "bt-satellite-seed" ''
+    mkdir -p /var/lib/bt-satellite
+    ${lib.optionalString (cfg.seedEffects != null) ''
+      if [ ! -f /var/lib/bt-satellite/effects.json ]; then
+        cat > /var/lib/bt-satellite/effects.json <<'EOF'
+${builtins.toJSON cfg.seedEffects}
+EOF
+      fi
+    ''}
+    sleep 2
+  '';
+in
+{
+  options.services.btSatellite = {
+    enable = lib.mkEnableOption "Bluetooth Radar BLE satellite agent";
+
+    node = lib.mkOption {
+      type = lib.types.str;
+      default = config.networking.hostName;
+      description = "Node name advertised to the bt.home.arpa hub.";
+    };
+
+    location = lib.mkOption {
+      type = lib.types.str;
+      default = "Remote";
+      description = "Human-readable room or floor label.";
+    };
+
+    adapter = lib.mkOption {
+      type = lib.types.str;
+      default = "hci0";
+      description = "BlueZ HCI adapter name.";
+    };
+
+    hubUrl = lib.mkOption {
+      type = lib.types.str;
+      default = "http://bt.home.arpa:8080";
+      description = "Base URL of the central Bluetooth Radar hub.";
+    };
+
+    port = lib.mkOption {
+      type = lib.types.port;
+      default = 8081;
+      description = "Local dual-stack control/proxy API port.";
+    };
+
+    memoryMax = lib.mkOption {
+      type = lib.types.str;
+      default = "96M";
+      description = "Systemd MemoryMax cgroup cap for the satellite process.";
+    };
+
+    seedEffects = lib.mkOption {
+      type = lib.types.nullOr (lib.types.attrsOf lib.types.anything);
+      default = null;
+      description = "Optional initial effects.json payload seeded once if missing.";
+    };
+  };
+
+  config = lib.mkIf cfg.enable {
+    hardware.bluetooth = {
+      enable = lib.mkDefault true;
+      powerOnBoot = lib.mkDefault true;
+      settings = {
+        General = {
+          Experimental = lib.mkDefault true;
+          ControllerMode = lib.mkDefault "dual";
+          JustWorksRepairing = lib.mkDefault "never";
+          FastConnectable = lib.mkDefault false;
+        };
+        Policy = {
+          AutoEnable = lib.mkDefault true;
+        };
+      };
+    };
+
+    networking.firewall.allowedTCPPorts = [ cfg.port ];
+
+    systemd.services.bt-satellite = {
+      description = "Bluetooth Radar Satellite Agent (${cfg.location} -> bt.home.arpa)";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "network-online.target" "bluetooth.service" ];
+      wants = [ "network-online.target" "bluetooth.service" ];
+      serviceConfig = {
+        ExecStartPre = "${seedScript}";
+        ExecStart = "${py}/bin/python3 ${./bt/bt_satellite.py} --node ${lib.escapeShellArg cfg.node} --location ${lib.escapeShellArg cfg.location} --adapter ${lib.escapeShellArg cfg.adapter} --hub ${lib.escapeShellArg cfg.hubUrl} --port ${toString cfg.port} --data-dir /var/lib/bt-satellite";
+        Restart = "always";
+        RestartSec = 5;
+        LimitNOFILE = 65536;
+        MemoryMax = cfg.memoryMax;
+      };
+    };
+  };
+}

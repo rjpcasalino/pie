@@ -40,6 +40,14 @@ in
   config = lib.mkIf cfg.enable {
     networking.hostName = "zerocool";
 
+    # Bluetooth Radar satellite (mesh node -> bt.home.arpa)
+    services.btSatellite = {
+      enable = true;
+      node = "zerocool";
+      location = "ZeroCool";
+      memoryMax = "80M";
+    };
+
     environment.systemPackages = with pkgs; [
       fastfetch
       ncdu
