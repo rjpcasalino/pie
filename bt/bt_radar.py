@@ -864,6 +864,12 @@ class RadarStore:
                 if dec["category"] != "Unknown" and d["category"] in ("Unknown", ""):
                     d["category"] = dec["category"]
                     changed = True
+                elif d["category"] == "Tracker" and dec["category"] == "Apple" and d.get("device_type") == "AirTag / Apple Find My (Owner Nearby)":
+                    # Reclassify routine Owner-Nearby Apple Find My beacons out of Tracker
+                    d["category"] = "Apple"
+                    d["device_type"] = dec["device_type"]
+                    det.pop("is_tracker", None)
+                    changed = True
                 if dec["device_type"] and (not d["device_type"] or d["device_type"] == "SwitchBot Device"):
                     d["device_type"] = dec["device_type"]
                     changed = True
@@ -1252,6 +1258,7 @@ class RadarStore:
                 "total_all": len(devs),
                 "controllable_total": sum(1 for d in devs if (d.get("details") or {}).get("controllable_profile")),
                 "trackers_24h": sum(1 for d in devs if d["category"] == "Tracker" and (now - d["last_seen"]) <= 86400),
+                "trackers_active": sum(1 for d in devs if d["category"] == "Tracker" and (now - d["last_seen"]) <= 600),
                 "classic_total": sum(1 for d in devs if d["transport"] in ("Classic", "Dual")),
                 "sensors_total": sum(1 for d in devs if d["category"] == "Sensor"),
                 "rpa_24h": sum(1 for d in devs if d["addr_type"] == "Rotating RPA" and (now - d["last_seen"]) <= 86400),

@@ -470,17 +470,30 @@ def _decode_apple_continuity(payload: bytes) -> dict[str, Any]:
             res["activity"] = act_str
             res.setdefault("device_type", "iPhone / Mac / iPad")
         elif ptype == 0x12:
-            res["protocols"].append("Find My / AirTag")
-            res["is_tracker"] = True
-            res["category"] = "Tracker"
             status_byte = data[0] if data else 0
             bat_bits = (status_byte >> 6) & 0x03
             bat_str = ["Full", "Medium", "Low", "Critical"][bat_bits]
+            fm_dev_bits = (status_byte >> 4) & 0x03
+            fm_dev_names = {
+                0: "Apple Device",
+                1: "AirTag",
+                2: "Find My Accessory",
+                3: "AirPods",
+            }
+            fm_kind = fm_dev_names.get(fm_dev_bits, "Find My Device")
             if len(data) >= 25:
-                res["device_type"] = "AirTag / Find My Tracker (Separated)"
+                # 25+ byte Offline Finding payload = device separated from owner (true tracker beacon)
+                res["protocols"].append("Find My / AirTag (Separated)")
+                res["is_tracker"] = True
+                res["category"] = "Tracker"
+                res["device_type"] = f"{fm_kind} / Find My Tracker (Separated)"
                 res["tracker_state"] = f"Separated from owner · Battery {bat_str}"
             else:
-                res["device_type"] = "AirTag / Apple Find My (Owner Nearby)"
+                # Short 2-byte Owner-Nearby beacon is broadcast by every nearby iPhone/Mac/iPad/Watch/AirPods
+                # and rotates its BLE MAC every ~15 minutes (~96 MACs/day/device); keep under Apple, not Tracker.
+                res["protocols"].append("Apple Find My")
+                res.setdefault("category", "Apple")
+                res["device_type"] = "Apple Find My (Owner Nearby)"
                 res["tracker_state"] = f"Owner nearby · Battery {bat_str}"
         else:
             res["protocols"].append(f"Continuity 0x{ptype:02x}")
