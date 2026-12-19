@@ -35,6 +35,18 @@ nixos-rebuild boot   --flake .#pi4B       --target-host rjpc@192.168.12.138 --su
 nixos-rebuild switch --flake .#zeroCool2w --target-host rjpc@192.168.12.130 --sudo
 ```
 
+### Managing `arty` Locally
+
+On `arty`, `/etc/nixos` is symlinked to `~/git/personal/pie` so local rebuilds and remote deploys from `zits` share a single source of truth:
+
+```sh
+# Standard local rebuild (reuses the cached cross-compiled kernel for fast config changes)
+arty   # or: nixos-rebuild switch --flake /etc/nixos#arty --sudo
+
+# Standalone native aarch64 kernel rebuild (if updating flake.lock / kernel while away from zits)
+arty-native   # or: nixos-rebuild switch --flake /etc/nixos#arty-native --sudo
+```
+
 ## Building Images
 
 - **ThinkPad X13s ISO** (output in `result/iso/`):

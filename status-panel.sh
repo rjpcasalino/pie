@@ -418,6 +418,7 @@ bind_hdr() {
 panel_binds() {
   bind_hdr "Launchers & Menus"
   bind_row "SUPER + Return"         "Open terminal (foot)"
+  bind_row "SUPER + SHIFT + Return" "Open floating terminal (porthole)"
   bind_row "SUPER + Space / D"      "Toggle app launcher (hyprlauncher)"
   bind_row "SUPER + ALT + Space"    "Open math / calc finder (hyprlauncher)"
   bind_row "SUPER + /"              "Show this keybindings cheat sheet"
@@ -555,6 +556,7 @@ run_bind_selection() {
   [ -n "$sel" ] || return 0
   case "$sel" in
     *"Open terminal (foot)"*)               exec foot ;;
+    *"Open floating terminal (porthole)"*)  exec foot -a foot-float ;;
     *"Toggle app launcher"*)                exec hyprlauncher -t ;;
     *"Open math / calc finder"*)            exec hyprlauncher -f math ;;
     *"Launch tmux session"*)                exec foot -e tmux ;;

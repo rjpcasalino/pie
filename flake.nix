@@ -63,6 +63,16 @@
             ./arty.nix
           ];
         };
+        arty-native = nixpkgs.lib.nixosSystem {
+          system = "aarch64-linux";
+          modules = [
+            nixos-hardware.nixosModules.lenovo-thinkpad-x13s
+            ./arty.nix
+            ({ pkgs, lib, ... }: {
+              boot.kernelPackages = lib.mkForce pkgs.linuxPackages_testing;
+            })
+          ];
+        };
         bufflehead = nixpkgs.lib.nixosSystem {
           modules = [
             ./bufflehead.nix

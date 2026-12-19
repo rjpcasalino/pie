@@ -508,8 +508,9 @@ in
   boot.loader.systemd-boot.enable = true;
   boot.loader.systemd-boot.configurationLimit = 10;
   boot.loader.efi.canTouchEfiVariables = true;
-  # Kernel 7.4-rc3 with PR #1751 patchsets via fast native x86_64 cross-compilation (~10-12 min)
-  boot.kernelPackages = (import pkgs.path { system = "x86_64-linux"; }).pkgsCross.aarch64-multiplatform.linuxPackages_testing;
+  # Kernel 7.4-rc3+ with PR #1751 patchsets via fast native x86_64 cross-compilation (~10-12 min).
+  # Wrapped in mkDefault so flake output `arty-native` can build natively on aarch64-linux when away from zits.
+  boot.kernelPackages = lib.mkDefault ((import pkgs.path { system = "x86_64-linux"; }).pkgsCross.aarch64-multiplatform.linuxPackages_testing);
 
   # TrackPoint on X13s is I2C/HID; disable legacy PS/2 trackpoint service
   hardware.trackpoint.enable = false;
@@ -1113,6 +1114,7 @@ EOF
 
     -- Terminal, launcher, and keybindings cheat sheet
     hl.bind(mainMod .. " + Return", hl.dsp.exec_cmd(terminal))
+    hl.bind(mainMod .. " + SHIFT + Return", hl.dsp.exec_cmd(terminal .. " -a foot-float"))
     hl.bind(mainMod .. " + Space",  hl.dsp.exec_cmd(menu))
     hl.bind(mainMod .. " + D",      hl.dsp.exec_cmd(menu))
     hl.bind(mainMod .. " + ALT + Space", hl.dsp.exec_cmd("hyprlauncher -f math"))
@@ -1169,6 +1171,7 @@ EOF
     hl.bind(mainMod .. " + CTRL + T",      hl.dsp.exec_cmd(terminal .. " -e btop"))
     hl.bind(mainMod .. " + CTRL + Return", hl.dsp.exec_cmd(terminal .. " -e tmux"))
     hl.bind(mainMod .. " + SHIFT + F",     hl.dsp.exec_cmd(terminal .. " -e yazi"))
+    hl.bind(mainMod .. " + SHIFT + ALT + M", hl.dsp.exec_cmd(terminal .. " -e cliamp"))
     hl.bind(mainMod .. " + CTRL + W",      hl.dsp.exec_cmd(terminal .. " -e nmtui"))
     hl.bind(mainMod .. " + CTRL + B",      hl.dsp.exec_cmd(terminal .. " -e bluetoothctl"))
 
@@ -1211,6 +1214,15 @@ EOF
       match = { class = "[Ff]irefox" },
       no_anim = true,
       opacity = "1.0 override 1.0 override 1.0 override"
+    })
+
+    -- Floating porthole terminal (SUPER + SHIFT + Return), sized proportionally to active monitor
+    hl.window_rule({
+      name = "porthole-floating-terminal",
+      match = { class = "^foot-float$" },
+      float = true,
+      size = "(monitor_w*0.45) (monitor_h*0.50)",
+      center = true,
     })
 
     hl.on("hyprland.start", function()
@@ -1346,6 +1358,7 @@ EOF
         default_finder = desktop
         math_prefix = =
         font_prefix = '
+        unicode_prefix = .
         desktop_terminal = foot
         desktop_icons = true
     }
@@ -1399,6 +1412,7 @@ EOF
   environment.systemPackages = with pkgs; [
     # Core & Hardware
     git
+    python3
     curl
     wget
     htop
@@ -1441,6 +1455,7 @@ EOF
     # Media & Web (Wayland + Adreno 660 HW Accel)
     firefox
     mpv
+    cliamp
     feh
     awww
     waybar
@@ -1463,6 +1478,7 @@ EOF
     nixd
     ollama
     opencode
+    opencode-desktop
     yangStream
     yangLogs
     homenetSecrets
@@ -1663,7 +1679,8 @@ EOF
       "ll" = "ls -l";
       "ls" = "ls --color=auto";
       "nd" = "nix develop";
-      "arty" = "sudo nixos-rebuild switch --flake /etc/nixos#arty";
+      "arty" = "nixos-rebuild switch --flake /etc/nixos#arty --sudo";
+      "arty-native" = "nixos-rebuild switch --flake /etc/nixos#arty-native --sudo";
       "ai" = "yang-stream";
       "ai-code" = "yang-stream --model qwen2.5-coder:14b";
       "ai-zits" = "yang-stream --host http://zits.home.arpa:11434 --model muse-glimmer:latest";
@@ -1816,6 +1833,14 @@ EOF
         vimcmd_symbol = "[<_](#7e9cd8)";
       };
     };
+  };
+
+  programs.git = {
+    enable = true;
+    config.safe.directory = [
+      "/home/rjpc/git/personal/pie"
+      "/etc/nixos"
+    ];
   };
 
   nix.settings = {
