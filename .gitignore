@@ -4,3 +4,5 @@ result
 secrets/*.env
 secrets/*.psk
 __pycache__/
+bt/app/node_modules/
+bt/app/.expo/

@@ -1,0 +1,15 @@
+{
+  "name": "BT Radar — Homenet Bluetooth Mesh",
+  "short_name": "BT Radar",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b1020",
+  "theme_color": "#0b1020",
+  "icons": [
+    {
+      "src": "/apple-touch-icon.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

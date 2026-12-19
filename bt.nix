@@ -9,6 +9,7 @@ let
     cp ${./bt/bt_radar.py} $out/bt_radar.py
     cp ${./bt/decoders.py} $out/decoders.py
     cp ${./bt/index.html} $out/index.html
+    cp -r ${./bt/web-dist} $out/web-dist
   '';
 
   btSurveyBin = pkgs.writeShellScriptBin "bt-survey" ''

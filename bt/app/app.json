@@ -1,0 +1,36 @@
+{
+  "expo": {
+    "name": "BT Radar",
+    "slug": "bt-radar",
+    "version": "1.0.0",
+    "orientation": "default",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#0b1020",
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#0b1020"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "arpa.home.btradar"
+    },
+    "android": {
+      "package": "arpa.home.btradar",
+      "adaptiveIcon": {
+        "backgroundColor": "#0b1020",
+        "foregroundImage": "./assets/icon.png"
+      }
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "single",
+      "favicon": "./assets/favicon.png",
+      "name": "BT Radar — Homenet Bluetooth Mesh",
+      "shortName": "BT Radar",
+      "themeColor": "#0b1020",
+      "backgroundColor": "#0b1020"
+    }
+  }
+}
