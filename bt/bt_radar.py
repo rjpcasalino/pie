@@ -1215,7 +1215,15 @@ class RadarStore:
                     if node not in n_map and ser.get("best_node") != node:
                         continue
                 out.append(ser)
-            out.sort(key=lambda x: (not x["pinned"], -(x["rssi_last"] if x["rssi_last"] is not None else -999), -x["last_seen"]))
+            out.sort(
+                key=lambda x: (
+                    not x["pinned"],
+                    not bool(x.get("controllable_profile")),
+                    (now - x["last_seen"]) > 300.0,
+                    -(x["rssi_last"] if x["rssi_last"] is not None else -999),
+                    -x["last_seen"],
+                )
+            )
             return out[:limit]
 
     def get_device_detail(self, mac: str) -> dict[str, Any] | None:
