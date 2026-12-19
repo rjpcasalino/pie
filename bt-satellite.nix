@@ -12,7 +12,15 @@ ${builtins.toJSON cfg.seedEffects}
 EOF
       fi
     ''}
-    sleep 2
+    # Self-heal Raspberry Pi Broadcom UART Bluetooth if console printk corrupted HCI init
+    if [ -d "/sys/class/bluetooth/${cfg.adapter}" ] && ${pkgs.bluez}/bin/hciconfig "${cfg.adapter}" 2>/dev/null | ${pkgs.gnugrep}/bin/grep -q "00:00:00:00:00:00"; then
+      ${pkgs.util-linux}/bin/dmesg -n 1 || true
+      ${pkgs.kmod}/bin/modprobe -r hci_uart 2>/dev/null || true
+      ${pkgs.coreutils}/bin/sleep 1
+      ${pkgs.kmod}/bin/modprobe hci_uart 2>/dev/null || true
+      ${pkgs.coreutils}/bin/sleep 3
+    fi
+    ${pkgs.coreutils}/bin/sleep 2
   '';
 in
 {
@@ -78,6 +86,10 @@ in
         };
       };
     };
+
+    networking.extraHosts = ''
+      192.168.12.103 bt.home.arpa
+    '';
 
     networking.firewall.allowedTCPPorts = [ cfg.port ];
 

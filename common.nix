@@ -52,6 +52,9 @@
   };
 
   boot = {
+    # Prevent sd-image-aarch64's console=ttyAMA0 from writing INFO printk lines
+    # into the Raspberry Pi Broadcom UART Bluetooth chip during HCI init.
+    consoleLogLevel = lib.mkDefault 1;
     kernelModules = lib.mkDefault [ "vc4" "v3d" ];
     # FIXME:
     # doesn't work...
