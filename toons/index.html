@@ -261,6 +261,14 @@
   .tier.BLURAY { color: var(--blue); border-color: rgba(95,168,255,0.45); }
   .tier.DVD { color: var(--teal); border-color: rgba(56,201,180,0.45); }
   .tier.OTA { color: var(--gold); border-color: rgba(245,184,65,0.45); }
+  .tier.QUEUED { color: var(--gold); border-color: rgba(245,184,65,0.55); background: rgba(245,184,65,0.12); }
+  .tier.RECORDING { color: #fff; border-color: var(--red); background: var(--red); }
+  .tier.DONE { color: var(--teal); border-color: rgba(56,201,180,0.5); }
+  .tier.ONNOW { color: #ff8e9d; border-color: rgba(232,74,95,0.55); background: rgba(232,74,95,0.12); }
+  .btn-sm { padding: 5px 9px; font-size: 0.76rem; border-radius: 7px; }
+  .filter-bar { display: flex; gap: 6px; margin-bottom: 8px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+  .watch-chip { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 0; border-bottom: 1px solid rgba(44, 49, 71, 0.45); }
+  .watch-chip:last-child { border-bottom: none; }
   .dvr-box {
     background: var(--panel2);
     border: 1px solid var(--border);
@@ -347,7 +355,7 @@
   <aside class="card">
     <div class="tabs">
       <div class="tab active" onclick="switchTab('guide', this)">Up Next</div>
-      <div class="tab" onclick="switchTab('dvr', this)">MeTV DVR</div>
+      <div class="tab" id="tabDvr" onclick="switchTab('dvr', this)">MeTV DVR</div>
       <div class="tab" onclick="switchTab('vault', this)">Vault</div>
     </div>
 
@@ -357,7 +365,36 @@
 
     <div class="pane" id="pane-dvr">
       <div class="dvr-box">
-        <h4>Record MeTV Toons (OTA 44.7) Right Now</h4>
+        <div class="filter-bar">
+          <h4 style="margin:0;">Smart Auto-Record Watchers</h4>
+          <button class="btn btn-sm" onclick="refreshMetvGuide(true)">↻ Refresh EPG</button>
+        </div>
+        <div class="tiny" id="epgCalNote" style="margin-bottom:8px;">Loading MeTV Toons 44.7 EPG...</div>
+        <div id="watchesList" class="tiny">Loading watchers...</div>
+        <div class="form-row" style="margin-top:10px;margin-bottom:0;">
+          <input type="text" id="watchKw" placeholder="Auto-record keyword (e.g. Daffy Duck)" />
+          <button class="btn btn-sm btn-primary" onclick="addWatch()">+ Watch</button>
+        </div>
+      </div>
+
+      <div class="dvr-box">
+        <div class="filter-bar">
+          <h4 style="margin:0;">MeTV Toons Guide (72h)</h4>
+          <div style="display:flex;gap:4px;">
+            <button class="btn btn-sm btn-primary" id="btnGuideMatch" onclick="setGuideFilter('matched')">★ Matched</button>
+            <button class="btn btn-sm" id="btnGuideAll" onclick="setGuideFilter('all')">All Shows</button>
+          </div>
+        </div>
+        <div id="metvGuideList" class="tiny">Loading MeTV Toons schedule...</div>
+      </div>
+
+      <div class="dvr-box">
+        <h4>Scheduled &amp; Recent DVR Jobs</h4>
+        <div id="jobsList" class="tiny">No recordings yet.</div>
+      </div>
+
+      <div class="dvr-box">
+        <h4>Manual Live Capture (44.7 OTA)</h4>
         <div class="form-row">
           <input type="text" id="recTitle" placeholder="Show name (e.g. Bugs Bunny & Friends)" value="MeTV Toons Capture" />
           <select id="recDur">
@@ -367,31 +404,11 @@
             <option value="120">120 min</option>
           </select>
         </div>
-        <div class="form-row" style="align-items:center;justify-content:space-between;">
+        <div class="form-row" style="align-items:center;justify-content:space-between;margin-bottom:0;">
           <label class="tiny"><input type="checkbox" id="recTrim" checked /> Auto-trim commercials</label>
-          <button class="btn btn-primary" onclick="startDvr()">● Record Live</button>
+          <button class="btn btn-sm btn-primary" onclick="startDvr()">● Record Now</button>
         </div>
       </div>
-
-      <div class="dvr-box">
-        <h4>Recurring Auto-Record Rules</h4>
-        <div id="rulesList" class="tiny">Loading rules...</div>
-        <div class="form-row" style="margin-top:10px;">
-          <input type="text" id="ruleName" placeholder="Rule name" />
-          <input type="text" id="ruleTime" value="08:00" style="width:72px;" />
-          <select id="ruleDays">
-            <option value="5">Sat</option>
-            <option value="6">Sun</option>
-            <option value="5,6">Sat-Sun</option>
-            <option value="0,1,2,3,4">Mon-Fri</option>
-            <option value="0,1,2,3,4,5,6">Daily</option>
-          </select>
-          <button class="btn" onclick="addRule()">+ Add</button>
-        </div>
-      </div>
-
-      <h4 style="margin:8px 0 6px;font-size:0.85rem;color:var(--muted);">Recent DVR Jobs</h4>
-      <div id="jobsList" class="tiny">No recordings yet.</div>
     </div>
 
     <div class="pane" id="pane-vault">
@@ -405,10 +422,20 @@
 let currentSlot = null;
 let hls = null;
 let tuned = false;
+let metvGuideCache = null;
+let guideFilter = 'matched';
 
 function fmtTime(ts) {
   const d = new Date(ts * 1000);
   return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+function fmtDayTime(ts) {
+  const d = new Date(ts * 1000);
+  const now = new Date();
+  const sameDay = d.toDateString() === now.toDateString();
+  const tmrw = new Date(now.getTime() + 86400000);
+  const day = sameDay ? 'Today' : (d.toDateString() === tmrw.toDateString() ? 'Tmrw' : d.toLocaleDateString([], { weekday: 'short', month: 'numeric', day: 'numeric' }));
+  return `${day} ${d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
 }
 function fmtDur(sec) {
   const m = Math.floor(sec / 60);
@@ -425,6 +452,7 @@ function switchTab(name, el) {
   el.classList.add('active');
   document.getElementById('pane-' + name).classList.add('active');
   if (name === 'vault') loadVault();
+  if (name === 'dvr') loadMetvGuide();
 }
 
 function tuneIn() {
@@ -523,30 +551,128 @@ async function refreshStatus() {
       </div>`;
     }).join('') || '<div class="tiny">No upcoming slots.</div>';
 
-    const dayNames = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
-    document.getElementById('rulesList').innerHTML = (d.dvr_rules || []).map(r => {
-      const days = r.days_of_week.split(',').map(x => dayNames[+x] || x).join(',');
-      return `
-        <div class="slot-row">
-          <div class="slot-info">
-            <div class="slot-title">${esc(r.name)}</div>
-            <div class="slot-sub">${esc(days)} @ ${esc(r.start_hhmm)} (${r.duration_min}m)</div>
-          </div>
-          <button class="btn ${r.enabled ? 'btn-primary' : ''}" onclick="toggleRule(${r.id})">${r.enabled ? 'ON' : 'OFF'}</button>
-          <button class="btn btn-danger" onclick="delRule(${r.id})">✕</button>
-        </div>
-      `;
-    }).join('') || '<div class="tiny">No recurring rules.</div>';
+    const ms = d.metv_summary || {};
+    const qCnt = ms.queued_count || 0;
+    const dvrTab = document.getElementById('tabDvr');
+    if (dvrTab) dvrTab.textContent = qCnt > 0 ? `MeTV DVR (${qCnt})` : 'MeTV DVR';
+    if (ms.calibration_note) {
+      document.getElementById('epgCalNote').textContent =
+        ms.calibration_note + (ms.next_auto ? ` • Next auto-rec: ${ms.next_auto.title} (${fmtDayTime(ms.next_auto.start_ts)})` : '');
+    }
 
-    document.getElementById('jobsList').innerHTML = (d.dvr_jobs || []).map(j => `
+    document.getElementById('watchesList').innerHTML = (d.epg_watches || []).map(w => `
+      <div class="watch-chip">
+        <div class="slot-info">
+          <div class="slot-title">${esc(w.keyword)} ${w.upcoming_matches > 0 ? `<span class="tier QUEUED">${w.upcoming_matches} upcoming</span>` : ''}</div>
+          <div class="slot-sub">${w.exclude_keyword ? 'Excl: ' + esc(w.exclude_keyword) + ' • ' : ''}${w.trim_ads ? 'Auto-trim ads' : 'Keep full'}</div>
+        </div>
+        <button class="btn btn-sm ${w.enabled ? 'btn-primary' : ''}" onclick="toggleWatch(${w.id})">${w.enabled ? 'ON' : 'OFF'}</button>
+        <button class="btn btn-sm btn-danger" onclick="delWatch(${w.id})">✕</button>
+      </div>
+    `).join('') || '<div class="tiny">No smart watchers configured.</div>';
+
+    document.getElementById('jobsList').innerHTML = (d.dvr_jobs || []).map(j => {
+      const st = (j.status || '').toUpperCase();
+      const canCancel = j.status === 'queued';
+      return `
       <div class="slot-row">
         <div class="slot-info">
-          <div class="slot-title">${esc(j.title)} <span class="tier">${esc(j.status.toUpperCase())}</span></div>
-          <div class="slot-sub">${fmtTime(j.created_at)} • ${Math.round(j.duration_sec/60)}m • ${esc(j.log || '')}</div>
+          <div class="slot-title">${esc(j.title)}${j.epg_subtitle ? ': ' + esc(j.epg_subtitle) : ''} <span class="tier ${st}">${st}</span></div>
+          <div class="slot-sub">${fmtDayTime(j.start_ts)} • ${Math.round(j.duration_sec/60)}m • ${esc(j.log || '')}</div>
         </div>
-      </div>
-    `).join('') || '<div class="tiny">No DVR captures yet.</div>';
+        ${canCancel ? `<button class="btn btn-sm btn-danger" onclick="cancelJob(${j.id})" title="Cancel scheduled capture">✕</button>` : ''}
+      </div>`;
+    }).join('') || '<div class="tiny">No DVR captures yet.</div>';
   } catch (e) {}
+}
+
+function setGuideFilter(mode) {
+  guideFilter = mode;
+  document.getElementById('btnGuideMatch').classList.toggle('btn-primary', mode === 'matched');
+  document.getElementById('btnGuideAll').classList.toggle('btn-primary', mode === 'all');
+  renderMetvGuide();
+}
+
+async function loadMetvGuide() {
+  try {
+    const r = await fetch('/api/metv-guide');
+    metvGuideCache = await r.json();
+    if (metvGuideCache.calibration_note) {
+      document.getElementById('epgCalNote').textContent = metvGuideCache.calibration_note;
+    }
+    renderMetvGuide();
+  } catch (e) {}
+}
+
+function renderMetvGuide() {
+  const el = document.getElementById('metvGuideList');
+  if (!metvGuideCache || !metvGuideCache.programmes) {
+    el.innerHTML = '<div class="tiny">Loading MeTV Toons guide...</div>';
+    return;
+  }
+  let progs = metvGuideCache.programmes;
+  if (guideFilter === 'matched') {
+    progs = progs.filter(p => p.matched_watch || p.job_status || p.on_now);
+  }
+  if (!progs.length) {
+    el.innerHTML = '<div class="tiny">No matching airings in next 72h. Click "All Shows" to browse the full schedule.</div>';
+    return;
+  }
+  el.innerHTML = progs.slice(0, 60).map((p, idx) => {
+    const badges = [];
+    if (p.on_now) badges.push('<span class="tier ONNOW">ON NOW</span>');
+    if (p.job_status === 'queued') badges.push('<span class="tier QUEUED">AUTO-QUEUED</span>');
+    else if (p.job_status === 'recording') badges.push('<span class="tier RECORDING">REC</span>');
+    else if (p.job_status === 'done') badges.push('<span class="tier DONE">IN VAULT</span>');
+    else if (p.job_status === 'cancelled') badges.push('<span class="tier">SKIPPED</span>');
+
+    let action = '';
+    if (p.job_status === 'queued' && p.job_id) {
+      action = `<button class="btn btn-sm btn-danger" onclick="cancelJob(${p.job_id})">✕</button>`;
+    } else if (!p.job_status || p.job_status === 'cancelled' || p.job_status === 'failed') {
+      action = `<button class="btn btn-sm" onclick="recordEpg(${idx})">● Rec</button>`;
+    }
+    return `
+      <div class="slot-row" title="${esc(p.desc || '')}">
+        <div class="slot-info">
+          <div class="slot-title">${esc(p.title)} ${badges.join(' ')}</div>
+          <div class="slot-sub">${fmtDayTime(p.start_ts)} (${p.duration_min}m)${p.sub_title ? ' • ' + esc(p.sub_title) : ''}</div>
+        </div>
+        ${action}
+      </div>`;
+  }).join('');
+  window._renderedGuide = progs.slice(0, 60);
+}
+
+async function refreshMetvGuide(force) {
+  document.getElementById('epgCalNote').textContent = 'Refreshing MeTV Toons EPG & verifying live feed...';
+  if (force) await fetch('/api/metv-guide/refresh', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' });
+  await Promise.all([refreshStatus(), loadMetvGuide()]);
+}
+async function toggleWatch(id) {
+  await fetch('/api/dvr/watches', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ id, toggle: true }) });
+  await Promise.all([refreshStatus(), loadMetvGuide()]);
+}
+async function addWatch() {
+  const kw = document.getElementById('watchKw').value.trim();
+  if (!kw) return;
+  await fetch('/api/dvr/watches', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ keyword: kw, trim_ads: true }) });
+  document.getElementById('watchKw').value = '';
+  await Promise.all([refreshStatus(), loadMetvGuide()]);
+}
+async function delWatch(id) {
+  await fetch('/api/dvr/watches/' + id, { method: 'DELETE' });
+  await Promise.all([refreshStatus(), loadMetvGuide()]);
+}
+async function recordEpg(idx) {
+  const p = (window._renderedGuide || [])[idx];
+  if (!p) return;
+  await fetch('/api/dvr/record-epg', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ ...p, trim_ads: true }) });
+  await Promise.all([refreshStatus(), loadMetvGuide()]);
+}
+async function cancelJob(id) {
+  await fetch('/api/dvr/jobs/' + id, { method: 'DELETE' });
+  await Promise.all([refreshStatus(), loadMetvGuide()]);
 }
 
 async function loadVault() {

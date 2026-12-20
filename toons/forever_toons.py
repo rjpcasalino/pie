@@ -6,9 +6,11 @@ Archive Vault, and MeTV Toons OTA DVR for homenet (bufflehead.home.arpa).
 Built on immortal primitives: POSIX files + SQLite + FFmpeg + HTTP/HLS/MPEG-TS.
 """
 import datetime
+import gzip
 import hashlib
 import html
 import http.server
+import io
 import json
 import os
 import queue
@@ -24,6 +26,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 PORT = int(os.environ.get("TOONS_PORT", "8097"))
@@ -45,10 +48,24 @@ METV_STREAM_URL = os.environ.get(
     "TOONS_METV_URL",
     "http://192.168.12.92:9981/stream/channelid/979454333?profile=pass",
 )
+METV_EPG_URL = os.environ.get(
+    "TOONS_METV_EPG_URL",
+    "https://epgshare01.online/epgshare01/epg_ripper_US2.xml.gz",
+)
+METV_EPG_CHANNEL = os.environ.get("TOONS_METV_EPG_CHANNEL", "MeTV.Toons.us2")
+TVH_EPG_URL = os.environ.get(
+    "TOONS_TVH_EPG_URL",
+    "http://192.168.12.92:9981/api/epg/events/grid?limit=12&channel=TOONS",
+)
+METV_DEFAULT_OFFSET_HOURS = int(os.environ.get("TOONS_METV_OFFSET_HOURS", "3"))
+DVR_PRE_PAD_SEC = int(os.environ.get("TOONS_DVR_PRE_PAD_SEC", "60"))
+DVR_POST_PAD_SEC = int(os.environ.get("TOONS_DVR_POST_PAD_SEC", "90"))
 FFMPEG_BIN = os.environ.get("TOONS_FFMPEG", "ffmpeg")
 FFPROBE_BIN = os.environ.get("TOONS_FFPROBE", "ffprobe")
 STATIC_DIR = Path(__file__).resolve().parent
 DB_PATH = DATA_DIR / "vault.db"
+METV_EPG_CACHE = DATA_DIR / "metv-epg.json"
+METV_EPG_LOCK = threading.RLock()
 
 VIDEO_EXTS = {".mkv", ".mp4", ".m4v", ".avi", ".ts", ".webm", ".mov"}
 TIER_RANK = {"BLURAY": 3, "DVD": 2, "OTA": 1, "UNKNOWN": 0}
@@ -124,6 +141,20 @@ def init_db():
                 status TEXT NOT NULL DEFAULT 'queued',
                 output_path TEXT DEFAULT '',
                 log TEXT DEFAULT '',
+                airing_key TEXT DEFAULT '',
+                epg_subtitle TEXT DEFAULT '',
+                epg_desc TEXT DEFAULT '',
+                air_date TEXT DEFAULT '',
+                watch_id INTEGER,
+                created_at REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS epg_watches (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                keyword TEXT NOT NULL,
+                exclude_keyword TEXT DEFAULT '',
+                trim_ads INTEGER NOT NULL DEFAULT 1,
+                enabled INTEGER NOT NULL DEFAULT 1,
                 created_at REAL NOT NULL
             );
 
@@ -158,6 +189,39 @@ def init_db():
         ]:
             if col not in existing_cols:
                 c.execute(f"ALTER TABLE cartoons ADD COLUMN {col} {cdef}")
+
+        dvr_cols = {r[1] for r in c.execute("PRAGMA table_info(dvr_jobs)").fetchall()}
+        for col, cdef in [
+            ("airing_key", "TEXT DEFAULT ''"),
+            ("epg_subtitle", "TEXT DEFAULT ''"),
+            ("epg_desc", "TEXT DEFAULT ''"),
+            ("air_date", "TEXT DEFAULT ''"),
+            ("watch_id", "INTEGER"),
+        ]:
+            if col not in dvr_cols:
+                c.execute(f"ALTER TABLE dvr_jobs ADD COLUMN {col} {cdef}")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_dvr_airing_key ON dvr_jobs(airing_key)")
+
+        # Seed smart EPG auto-record watchers if empty (Looney Tunes enabled by default!)
+        wcnt = c.execute("SELECT COUNT(*) FROM epg_watches").fetchone()[0]
+        if wcnt == 0:
+            now_seed = time.time()
+            seed_watches = [
+                ("Bugs Bunny", "Baby Looney Tunes", 1, 1),
+                ("Looney Tunes", "Baby Looney Tunes", 1, 1),
+                ("Toon in With Me", "", 1, 1),
+                ("Merrie Melodies", "", 1, 1),
+                ("Tom and Jerry", "", 1, 0),
+                ("Popeye", "", 1, 0),
+                ("Woody Woodpecker", "", 1, 0),
+                ("Flintstones", "", 1, 0),
+            ]
+            for kw, ex, tr, en in seed_watches:
+                c.execute(
+                    """INSERT INTO epg_watches (keyword, exclude_keyword, trim_ads, enabled, created_at)
+                       VALUES (?, ?, ?, ?, ?)""",
+                    (kw, ex, tr, en, now_seed),
+                )
 
         # Seed one disabled example rule if rules table is empty
         cnt = c.execute("SELECT COUNT(*) FROM dvr_rules").fetchone()[0]
@@ -927,6 +991,335 @@ def trim_commercials(src_path: Path, dst_path: Path):
         return f"remuxed intact (trim fallback: {e})"
 
 
+def _parse_xmltv_utc(raw: str) -> float:
+    m = re.match(r"^(\d{14})(?:\s*([+-]\d{4}))?", (raw or "").strip())
+    if not m:
+        return 0.0
+    dt = datetime.datetime.strptime(m.group(1), "%Y%m%d%H%M%S").replace(tzinfo=datetime.timezone.utc)
+    if m.group(2):
+        off = m.group(2)
+        sign = 1 if off[0] == "+" else -1
+        mins = int(off[1:3]) * 60 + int(off[3:5])
+        dt = dt - datetime.timedelta(minutes=sign * mins)
+    return dt.timestamp()
+
+
+def _normalize_title_tokens(s: str) -> set:
+    s = re.sub(r"[^a-z0-9]+", " ", (s or "").lower())
+    stop = {"the", "a", "an", "and", "of", "in", "with", "show", "presents", "steven", "spielberg"}
+    return {w for w in s.split() if len(w) > 1 and w not in stop}
+
+
+def _calibrate_metv_offset(raw_progs: list):
+    """
+    Compare raw MeTV.Toons.us2 UTC schedule against nintendo Tvheadend's live
+    KFFV-LD Seattle 44.7 ATSC EIT feed to confirm exact Pacific (+3h) vs Eastern (0h) offset.
+    """
+    default_off = METV_DEFAULT_OFFSET_HOURS
+    try:
+        req = urllib.request.Request(TVH_EPG_URL, headers={"User-Agent": "forever-toons/1.0"})
+        with urllib.request.urlopen(req, timeout=4) as resp:
+            data = json.loads(resp.read().decode("utf-8", "ignore"))
+        entries = data.get("entries") or []
+        if not entries:
+            return default_off, f"+{default_off}h default (no live ATSC EIT events)"
+
+        candidates = [default_off, 0, 3, 2, 1, -3]
+        seen = set()
+        ordered = []
+        for c in candidates:
+            if c not in seen:
+                seen.add(c)
+                ordered.append(c)
+
+        best_off = default_off
+        best_score = -1
+        best_match = ""
+        for off in ordered:
+            shift = off * 3600
+            score = 0
+            matched_title = ""
+            for ev in entries[:6]:
+                ev_start = float(ev.get("start") or 0)
+                ev_toks = _normalize_title_tokens(ev.get("title") or "")
+                if not ev_start or not ev_toks:
+                    continue
+                for p in raw_progs:
+                    if abs((p["start_ts"] + shift) - ev_start) <= 600:
+                        p_toks = _normalize_title_tokens(p["title"])
+                        overlap = len(ev_toks & p_toks)
+                        if overlap > 0:
+                            score += overlap
+                            if not matched_title:
+                                matched_title = p["title"]
+                            break
+            if score > best_score:
+                best_score = score
+                best_off = off
+                best_match = matched_title
+
+        if best_score > 0:
+            sign = "+" if best_off >= 0 else ""
+            return best_off, f"{sign}{best_off}h feed verified live vs KFFV-LD 44.7 ({best_match})"
+        return default_off, f"+{default_off}h Pacific default (ATSC EIT unmatched)"
+    except Exception as e:
+        return default_off, f"+{default_off}h Pacific default (EIT offline: {type(e).__name__})"
+
+
+def load_metv_epg() -> dict:
+    with METV_EPG_LOCK:
+        if METV_EPG_CACHE.exists():
+            try:
+                return json.loads(METV_EPG_CACHE.read_text(encoding="utf-8"))
+            except Exception:
+                pass
+    return {"updated_at": 0, "offset_hours": METV_DEFAULT_OFFSET_HOURS, "calibration_note": "not fetched yet", "programmes": []}
+
+
+def _match_watch(prog: dict, watches: list):
+    title_l = (prog.get("title") or "").lower()
+    sub_l = (prog.get("sub_title") or "").lower()
+    hay = f"{title_l} {sub_l}"
+    for w in watches:
+        if not w["enabled"]:
+            continue
+        kw = (w["keyword"] or "").strip().lower()
+        ex = (w["exclude_keyword"] or "").strip().lower()
+        if not kw:
+            continue
+        if kw in hay:
+            if ex and ex in hay:
+                continue
+            return w
+    return None
+
+
+def make_airing_key(start_ts: float, title: str) -> str:
+    # Round to nearest 5 minutes so minor EPG jitter doesn't duplicate a queued job
+    bucket = int(round(start_ts / 300.0) * 300)
+    return f"metv:{bucket}:{canonicalize('', title)}"
+
+
+def sync_epg_auto_schedule():
+    """Match upcoming 72h MeTV Toons airings against enabled smart watchers and auto-queue DVR jobs."""
+    epg = load_metv_epg()
+    progs = epg.get("programmes") or []
+    now = time.time()
+    horizon = now + 72 * 3600
+    queued_new = 0
+
+    with DB_LOCK:
+        c = db_connect()
+        # Mark any ancient missed queued jobs so they don't clog the queue
+        c.execute(
+            "UPDATE dvr_jobs SET status='missed', log='Air window elapsed before capture' "
+            "WHERE status='queued' AND (start_ts + duration_sec) < ?",
+            (now - 120,),
+        )
+        watches = [dict(r) for r in c.execute("SELECT * FROM epg_watches ORDER BY id ASC").fetchall()]
+        existing_keys = {
+            r["airing_key"]
+            for r in c.execute("SELECT airing_key FROM dvr_jobs WHERE airing_key != ''").fetchall()
+        }
+
+        for p in progs:
+            st = float(p.get("start_ts") or 0)
+            en = float(p.get("stop_ts") or 0)
+            if en <= now + 180 or st > horizon:
+                continue
+            w = _match_watch(p, watches)
+            if not w:
+                continue
+            akey = make_airing_key(st, p["title"])
+            if akey in existing_keys:
+                continue
+            rec_start = max(now, st - DVR_PRE_PAD_SEC)
+            rec_end = en + DVR_POST_PAD_SEC
+            dur_sec = int(max(120, rec_end - rec_start))
+            air_date = datetime.datetime.fromtimestamp(st).strftime("%Y-%m-%d")
+            note = f"Auto-scheduled by watcher '{w['keyword']}'"
+            c.execute(
+                """INSERT INTO dvr_jobs
+                   (title, stream_url, start_ts, duration_sec, trim_ads, status, log,
+                    airing_key, epg_subtitle, epg_desc, air_date, watch_id, created_at)
+                   VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    p["title"],
+                    METV_STREAM_URL,
+                    rec_start,
+                    dur_sec,
+                    int(w["trim_ads"]),
+                    note,
+                    akey,
+                    p.get("sub_title") or "",
+                    p.get("desc") or "",
+                    air_date,
+                    w["id"],
+                    now,
+                ),
+            )
+            existing_keys.add(akey)
+            queued_new += 1
+
+        c.commit()
+        c.close()
+
+    if queued_new:
+        print(f"[epg] auto-scheduled {queued_new} upcoming MeTV Toons recording(s)", flush=True)
+    return queued_new
+
+
+def refresh_metv_epg(force: bool = False) -> dict:
+    cur = load_metv_epg()
+    now = time.time()
+    if not force and cur.get("programmes") and (now - float(cur.get("updated_at") or 0)) < 6 * 3600:
+        sync_epg_auto_schedule()
+        return cur
+
+    try:
+        req = urllib.request.Request(METV_EPG_URL, headers={"User-Agent": "forever-toons/1.0"})
+        raw_gz = urllib.request.urlopen(req, timeout=45).read()
+        raw_progs = []
+        with gzip.GzipFile(fileobj=io.BytesIO(raw_gz)) as f:
+            for _, el in ET.iterparse(f, events=("end",)):
+                if el.tag == "programme":
+                    if el.attrib.get("channel") == METV_EPG_CHANNEL:
+                        st = _parse_xmltv_utc(el.attrib.get("start", ""))
+                        en = _parse_xmltv_utc(el.attrib.get("stop", ""))
+                        title = (el.findtext("title") or "").strip()
+                        sub = (el.findtext("sub-title") or "").strip()
+                        desc = (el.findtext("desc") or "").strip()
+                        if st and en and title:
+                            raw_progs.append(
+                                {
+                                    "start_ts": st,
+                                    "stop_ts": en,
+                                    "title": title,
+                                    "sub_title": sub,
+                                    "desc": desc,
+                                }
+                            )
+                    el.clear()
+
+        raw_progs.sort(key=lambda x: x["start_ts"])
+        off_hours, cal_note = _calibrate_metv_offset(raw_progs)
+        shift = off_hours * 3600
+        shifted = []
+        for p in raw_progs:
+            st = p["start_ts"] + shift
+            en = p["stop_ts"] + shift
+            shifted.append(
+                {
+                    "start_ts": st,
+                    "stop_ts": en,
+                    "title": p["title"],
+                    "sub_title": p["sub_title"],
+                    "desc": p["desc"],
+                    "airing_key": make_airing_key(st, p["title"]),
+                }
+            )
+
+        payload = {
+            "updated_at": now,
+            "offset_hours": off_hours,
+            "calibration_note": cal_note,
+            "count": len(shifted),
+            "programmes": shifted,
+        }
+        with METV_EPG_LOCK:
+            tmp = METV_EPG_CACHE.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(payload), encoding="utf-8")
+            tmp.replace(METV_EPG_CACHE)
+        print(f"[epg] refreshed {len(shifted)} MeTV Toons programmes ({cal_note})", flush=True)
+        sync_epg_auto_schedule()
+        return payload
+    except Exception as e:
+        print(f"[epg] refresh error: {e}", flush=True)
+        return cur
+
+
+def get_annotated_metv_guide(horizon_hours: int = 72) -> dict:
+    epg = load_metv_epg()
+    now = time.time()
+    horizon = now + horizon_hours * 3600
+    with DB_LOCK:
+        c = db_connect()
+        watches = [dict(r) for r in c.execute("SELECT * FROM epg_watches ORDER BY id ASC").fetchall()]
+        jobs_by_key = {}
+        for r in c.execute("SELECT id, airing_key, status, start_ts FROM dvr_jobs WHERE airing_key != '' ORDER BY id DESC").fetchall():
+            if r["airing_key"] not in jobs_by_key:
+                jobs_by_key[r["airing_key"]] = dict(r)
+        c.close()
+
+    items = []
+    watch_hits = {w["id"]: 0 for w in watches}
+    for p in epg.get("programmes") or []:
+        st = float(p["start_ts"])
+        en = float(p["stop_ts"])
+        if en < now or st > horizon:
+            continue
+        akey = p.get("airing_key") or make_airing_key(st, p["title"])
+        w = _match_watch(p, watches)
+        if w:
+            watch_hits[w["id"]] = watch_hits.get(w["id"], 0) + 1
+        job = jobs_by_key.get(akey)
+        items.append(
+            {
+                "start_ts": st,
+                "stop_ts": en,
+                "duration_min": max(1, int(round((en - st) / 60.0))),
+                "title": p["title"],
+                "sub_title": p.get("sub_title") or "",
+                "desc": p.get("desc") or "",
+                "airing_key": akey,
+                "on_now": st <= now < en,
+                "matched_watch": w["keyword"] if w else "",
+                "job_id": job["id"] if job else None,
+                "job_status": job["status"] if job else "",
+            }
+        )
+
+    for w in watches:
+        w["upcoming_matches"] = watch_hits.get(w["id"], 0)
+
+    return {
+        "now_ts": now,
+        "updated_at": epg.get("updated_at") or 0,
+        "offset_hours": epg.get("offset_hours", METV_DEFAULT_OFFSET_HOURS),
+        "calibration_note": epg.get("calibration_note") or "",
+        "watches": watches,
+        "programmes": items,
+    }
+
+
+def metv_epg_loop():
+    # Initial refresh shortly after startup so UI & scheduler are populated immediately
+    time.sleep(2.0)
+    while True:
+        try:
+            refresh_metv_epg(force=False)
+        except Exception as e:
+            print(f"[epg] loop error: {e}", flush=True)
+        time.sleep(300.0)
+
+
+def _infer_ota_series(title: str) -> str:
+    tl = (title or "").lower()
+    if any(k in tl for k in ("bugs bunny", "looney tunes", "merrie melodies", "daffy", "porky", "road runner", "sylvester")):
+        return "Looney Tunes"
+    if "toon in with me" in tl:
+        return "Toon in With Me"
+    if "tom and jerry" in tl or "tom & jerry" in tl:
+        return "Tom & Jerry"
+    if "popeye" in tl:
+        return "Popeye"
+    if "woody woodpecker" in tl:
+        return "Woody Woodpecker"
+    if "flintstones" in tl:
+        return "The Flintstones"
+    return title.strip() or "MeTV Toons"
+
+
 def dvr_worker_loop():
     incoming = OTA_DIR / ".incoming"
     incoming.mkdir(parents=True, exist_ok=True)
@@ -939,9 +1332,14 @@ def dvr_worker_loop():
             hhmm = dt.strftime("%H:%M")
             wd = str(dt.weekday())
 
-            # Check recurring rules
+            # Check recurring rules + pick one due job
             with DB_LOCK:
                 c = db_connect()
+                c.execute(
+                    "UPDATE dvr_jobs SET status='missed', log='Air window elapsed before capture' "
+                    "WHERE status='queued' AND (start_ts + duration_sec) < ?",
+                    (now - 120,),
+                )
                 rules = c.execute("SELECT * FROM dvr_rules WHERE enabled=1").fetchall()
                 for r in rules:
                     days = [x.strip() for x in r["days_of_week"].split(",") if x.strip()]
@@ -964,22 +1362,28 @@ def dvr_worker_loop():
 
             if job:
                 jid = job["id"]
-                safe_title = re.sub(r"[^A-Za-z0-9 _-]+", "", job["title"]).strip() or "MeTV Toons"
+                job_d = dict(job)
+                # Clamp duration so back-to-back recordings finish cleanly on schedule
+                target_end = float(job_d["start_ts"]) + float(job_d["duration_sec"])
+                capture_sec = int(max(60, min(float(job_d["duration_sec"]), target_end - now)))
+                safe_title = re.sub(r"[^A-Za-z0-9 _-]+", "", job_d["title"]).strip() or "MeTV Toons"
+                sub_clean = re.sub(r"[^A-Za-z0-9 _-]+", "", job_d.get("epg_subtitle") or "").strip()[:48]
                 stamp = datetime.datetime.fromtimestamp(now).strftime("%Y-%m-%d %H%M")
-                raw_ts = incoming / f"{safe_title} - {stamp}.ts"
-                final_mkv = OTA_DIR / f"{safe_title} - {stamp}.mkv"
+                fname_base = f"{safe_title} - {sub_clean} ({stamp})" if sub_clean else f"{safe_title} - {stamp}"
+                raw_ts = incoming / f"{fname_base}.ts"
+                final_mkv = OTA_DIR / f"{fname_base}.mkv"
                 try:
-                    print(f"[dvr] recording job #{jid}: {safe_title} ({job['duration_sec']}s)", flush=True)
+                    print(f"[dvr] recording job #{jid}: {fname_base} ({capture_sec}s)", flush=True)
                     subprocess.run(
                         [
                             FFMPEG_BIN, "-y", "-v", "error",
-                            "-i", job["stream_url"],
-                            "-t", str(int(job["duration_sec"])),
+                            "-i", job_d["stream_url"],
+                            "-t", str(capture_sec),
                             "-c", "copy",
                             str(raw_ts),
                         ],
                         check=True,
-                        timeout=int(job["duration_sec"]) + 120,
+                        timeout=capture_sec + 180,
                     )
                     if not raw_ts.exists() or raw_ts.stat().st_size < 1_000_000:
                         raise RuntimeError("captured file empty or too small")
@@ -990,7 +1394,7 @@ def dvr_worker_loop():
                         c.commit()
                         c.close()
 
-                    if job["trim_ads"]:
+                    if job_d["trim_ads"]:
                         note = trim_commercials(raw_ts, final_mkv)
                     else:
                         subprocess.run(
@@ -1004,6 +1408,25 @@ def dvr_worker_loop():
                         raw_ts.unlink()
                     except OSError:
                         pass
+
+                    # Write rich .meta.json sidecar so Vault & Now Playing have full EPG metadata
+                    air_date = job_d.get("air_date") or datetime.datetime.fromtimestamp(now).strftime("%Y-%m-%d")
+                    disp_title = f"{job_d['title']}: {job_d['epg_subtitle']}" if job_d.get("epg_subtitle") else f"{job_d['title']} ({air_date})"
+                    sidecar = {
+                        "title": disp_title,
+                        "series": _infer_ota_series(job_d["title"]),
+                        "year": int(air_date[:4]) if air_date[:4].isdigit() else dt.year,
+                        "air_date": air_date,
+                        "director": "MeTV Toons 44.7 OTA",
+                        "synopsis": job_d.get("epg_desc") or f"Captured live from MeTV Toons (44.7 Seattle) on {air_date}.",
+                        "source_tier": "OTA",
+                    }
+                    try:
+                        final_mkv.with_suffix(".meta.json").write_text(
+                            json.dumps(sidecar, indent=2), encoding="utf-8"
+                        )
+                    except OSError as se:
+                        print(f"[dvr] sidecar write warning: {se}", flush=True)
 
                     with DB_LOCK:
                         c = db_connect()
@@ -1237,17 +1660,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
                            FROM cartoons WHERE enabled=1 AND superseded=0"""
                     ).fetchone()
                 )
-                active_dvr = [
+                upcoming_dvr = [
                     dict(r)
                     for r in c.execute(
-                        "SELECT * FROM dvr_jobs ORDER BY id DESC LIMIT 10"
+                        "SELECT * FROM dvr_jobs WHERE status IN ('recording','processing','queued') ORDER BY start_ts ASC LIMIT 12"
                     ).fetchall()
                 ]
+                recent_dvr = [
+                    dict(r)
+                    for r in c.execute(
+                        "SELECT * FROM dvr_jobs WHERE status NOT IN ('recording','processing','queued','cancelled') ORDER BY id DESC LIMIT 10"
+                    ).fetchall()
+                ]
+                active_dvr = upcoming_dvr + recent_dvr
                 rules = [
                     dict(r)
                     for r in c.execute("SELECT * FROM dvr_rules ORDER BY id ASC").fetchall()
                 ]
                 c.close()
+            guide = get_annotated_metv_guide(72)
+            next_auto = next((j for j in upcoming_dvr if j["status"] == "queued"), None)
             self._send_json(
                 {
                     "now_ts": now,
@@ -1261,8 +1693,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     "stats": stats,
                     "dvr_jobs": active_dvr,
                     "dvr_rules": rules,
+                    "epg_watches": guide["watches"],
+                    "metv_summary": {
+                        "calibration_note": guide["calibration_note"],
+                        "updated_at": guide["updated_at"],
+                        "queued_count": sum(1 for j in upcoming_dvr if j["status"] == "queued"),
+                        "next_auto": next_auto,
+                    },
                 }
             )
+            return
+
+        if path == "/api/metv-guide":
+            self._send_json(get_annotated_metv_guide(72))
+            return
+
+        if path == "/api/dvr/watches":
+            self._send_json({"watches": get_annotated_metv_guide(72)["watches"]})
             return
 
         if path == "/api/vault":
@@ -1351,6 +1798,87 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._send_json({"ok": True, "now_playing": get_current_slot()})
             return
 
+        if path == "/api/metv-guide/refresh":
+            epg = refresh_metv_epg(force=True)
+            self._send_json(
+                {
+                    "ok": True,
+                    "count": len(epg.get("programmes") or []),
+                    "calibration_note": epg.get("calibration_note") or "",
+                }
+            )
+            return
+
+        if path == "/api/dvr/watches":
+            wid = body.get("id")
+            if wid is not None and "toggle" in body:
+                with DB_LOCK:
+                    c = db_connect()
+                    row = c.execute("SELECT enabled FROM epg_watches WHERE id=?", (int(wid),)).fetchone()
+                    if row:
+                        new_en = 0 if row["enabled"] else 1
+                        c.execute("UPDATE epg_watches SET enabled=? WHERE id=?", (new_en, int(wid)))
+                        if new_en == 0:
+                            # Remove untouched future queued jobs from disabled watcher so user gets immediate feedback
+                            c.execute(
+                                "DELETE FROM dvr_jobs WHERE watch_id=? AND status='queued' AND start_ts > ?",
+                                (int(wid), time.time() + 60),
+                            )
+                        c.commit()
+                    c.close()
+                sync_epg_auto_schedule()
+                self._send_json({"ok": True})
+                return
+            kw = (body.get("keyword") or "").strip()
+            ex = (body.get("exclude_keyword") or "").strip()
+            trim_ads = 1 if body.get("trim_ads", True) else 0
+            if not kw:
+                self._send_json({"ok": False, "error": "keyword required"}, status=400)
+                return
+            with DB_LOCK:
+                c = db_connect()
+                cur = c.execute(
+                    """INSERT INTO epg_watches (keyword, exclude_keyword, trim_ads, enabled, created_at)
+                       VALUES (?, ?, ?, 1, ?)""",
+                    (kw, ex, trim_ads, time.time()),
+                )
+                new_id = cur.lastrowid
+                c.commit()
+                c.close()
+            queued = sync_epg_auto_schedule()
+            self._send_json({"ok": True, "id": new_id, "queued": queued})
+            return
+
+        if path == "/api/dvr/record-epg":
+            title = (body.get("title") or "MeTV Toons").strip()
+            sub = (body.get("sub_title") or "").strip()
+            desc = (body.get("desc") or "").strip()
+            st = float(body.get("start_ts") or time.time())
+            en = float(body.get("stop_ts") or (st + 1800))
+            akey = (body.get("airing_key") or make_airing_key(st, title)).strip()
+            trim_ads = 1 if body.get("trim_ads", True) else 0
+            now = time.time()
+            rec_start = max(now, st - DVR_PRE_PAD_SEC)
+            rec_end = en + DVR_POST_PAD_SEC
+            dur_sec = int(max(120, rec_end - rec_start))
+            air_date = datetime.datetime.fromtimestamp(st).strftime("%Y-%m-%d")
+            with DB_LOCK:
+                c = db_connect()
+                # If previously cancelled, allow explicit manual re-queue
+                c.execute("DELETE FROM dvr_jobs WHERE airing_key=? AND status='cancelled'", (akey,))
+                cur = c.execute(
+                    """INSERT INTO dvr_jobs
+                       (title, stream_url, start_ts, duration_sec, trim_ads, status, log,
+                        airing_key, epg_subtitle, epg_desc, air_date, created_at)
+                       VALUES (?, ?, ?, ?, ?, 'queued', 'Scheduled from MeTV Toons Guide', ?, ?, ?, ?, ?)""",
+                    (title, METV_STREAM_URL, rec_start, dur_sec, trim_ads, akey, sub, desc, air_date, now),
+                )
+                jid = cur.lastrowid
+                c.commit()
+                c.close()
+            self._send_json({"ok": True, "job_id": jid})
+            return
+
         if path == "/api/dvr/record":
             title = (body.get("title") or "MeTV Toons Capture").strip()
             duration_min = max(1, min(240, int(body.get("duration_min") or 30)))
@@ -1412,6 +1940,33 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 c.close()
             self._send_json({"ok": True})
             return
+        mw = re.match(r"^/api/dvr/watches/(\d+)$", path)
+        if mw:
+            wid = int(mw.group(1))
+            with DB_LOCK:
+                c = db_connect()
+                c.execute("DELETE FROM epg_watches WHERE id=?", (wid,))
+                c.execute(
+                    "DELETE FROM dvr_jobs WHERE watch_id=? AND status='queued' AND start_ts > ?",
+                    (wid, time.time() + 60),
+                )
+                c.commit()
+                c.close()
+            self._send_json({"ok": True})
+            return
+        mj = re.match(r"^/api/dvr/jobs/(\d+)$", path)
+        if mj:
+            jid = int(mj.group(1))
+            with DB_LOCK:
+                c = db_connect()
+                c.execute(
+                    "UPDATE dvr_jobs SET status='cancelled', log='Cancelled by user' WHERE id=? AND status='queued'",
+                    (jid,),
+                )
+                c.commit()
+                c.close()
+            self._send_json({"ok": True})
+            return
         self._send_json({"ok": False, "error": "not found"}, status=404)
 
 
@@ -1432,6 +1987,7 @@ def periodic_scan_loop():
 def main():
     init_db()
     scan_vault()
+    threading.Thread(target=metv_epg_loop, name="forever-toons-epg", daemon=True).start()
     threading.Thread(target=dvr_worker_loop, name="forever-toons-dvr", daemon=True).start()
     threading.Thread(target=periodic_scan_loop, name="forever-toons-scanner", daemon=True).start()
 
