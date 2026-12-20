@@ -310,7 +310,7 @@ def parse_cartoon_metadata(path: Path):
             ym = re.search(r"\((\d{4})\)", stem)
             if ym:
                 year = int(ym.group(1))
-            title = re.sub(r"\s*\(\d{4})\s*", " ", stem).strip()
+            title = re.sub(r"\s*\(\d{4}\)\s*", " ", stem).strip()
             if re.match(r"^[A-Z]\d+_t\d+$", title):
                 parent = path.parent.name
                 title = f"{series} ({parent} • {title})"
@@ -705,7 +705,7 @@ class LinearBroadcaster:
                 "yadif=mode=0:parity=-1:deint=1,"
                 "scale=1280:720:force_original_aspect_ratio=decrease,"
                 "pad=1280:720:(ow-iw)/2:(oh-ih)/2:black,"
-                "fps=30,format=nv12,hwupload"
+                "setsar=1,fps=30,format=nv12,hwupload"
             )
             cmd += [
                 "-vf", vf,
@@ -723,7 +723,7 @@ class LinearBroadcaster:
                 "yadif=mode=0:parity=-1:deint=1,"
                 "scale=1280:720:force_original_aspect_ratio=decrease,"
                 "pad=1280:720:(ow-iw)/2:(oh-ih)/2:black,"
-                "fps=30,format=yuv420p"
+                "setsar=1,fps=30,format=yuv420p"
             )
             cmd += [
                 "-vf", vf,
@@ -749,7 +749,7 @@ class LinearBroadcaster:
             "-flush_packets", "1",
             "-output_ts_offset", f"{ts_offset:.3f}",
             "-f", "tee",
-            f"[f=hls:hls_time=2:hls_list_size=8:hls_flags=delete_segments+append_list+discont_start+independent_segments+temp_file:hls_segment_filename={hls_seg}]{hls_m3u8}|[f=mpegts]pipe:1",
+            f"[f=hls:hls_time=2:hls_list_size=8:hls_flags=delete_segments+append_list+discont_start+independent_segments+temp_file+omit_endlist:hls_segment_filename={hls_seg}]{hls_m3u8}|[f=mpegts]pipe:1",
         ]
         return cmd
 
@@ -870,6 +870,11 @@ class LinearBroadcaster:
             with self.lock:
                 self.running = False
                 self.current_playing = None
+            for p in HLS_DIR.glob("*"):
+                try:
+                    p.unlink()
+                except OSError:
+                    pass
             print("[broadcaster] stopped", flush=True)
 
 

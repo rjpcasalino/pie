@@ -459,6 +459,7 @@ function tuneIn() {
   tuned = true;
   document.getElementById('tuneOverlay').classList.add('hidden');
   const video = document.getElementById('video');
+  video.onended = () => { if (tuned) setTimeout(tuneIn, 800); };
   const url = '/hls/live.m3u8?t=' + Date.now();
   if (hls) { hls.destroy(); hls = null; }
   if (Hls.isSupported()) {
