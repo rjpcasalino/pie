@@ -60,6 +60,7 @@ DB_LOCK = threading.RLock()
 def db_connect():
     conn = sqlite3.connect(str(DB_PATH), timeout=30.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
     return conn
@@ -404,12 +405,13 @@ def scan_vault():
                 )
                 added += 1
 
-        # Remove vanished files
+        # Remove vanished files (and any orphaned schedule slots)
         removed = 0
         for sp in list(existing.keys()):
             if sp not in found_paths and not os.path.exists(sp):
                 c.execute("DELETE FROM cartoons WHERE path=?", (sp,))
                 removed += 1
+        c.execute("DELETE FROM schedule WHERE cartoon_id NOT IN (SELECT id FROM cartoons WHERE enabled=1 AND superseded=0)")
 
         # Quality upgrade deduplication: supersede lower-tier copies with same canonical_key
         rows = c.execute("SELECT id, canonical_key, source_tier, width FROM cartoons").fetchall()
