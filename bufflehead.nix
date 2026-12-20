@@ -1567,9 +1567,9 @@
     };
   };
 
-  ## ASUS ROUTER IPv6 MSS CLAMPING + FLAKEHUB FAST-FAILOVER (every 5m, survives router reboots)
+  ## ASUS ROUTER IPv6 MSS/MTU CLAMPING, ICMPv6 PTB, CLEAN DEFAULT DNS + FLAKEHUB FAST-FAILOVER (every 5m, survives router reboots)
   systemd.services.asus-ipv6-rules = {
-    description = "Ensure ASUS router v6tun0 MSS clamping (1400) and FlakeHub IPv6 fast-reject rules exist";
+    description = "Ensure ASUS router IPv6 MSS/MTU, ICMPv6 PTB, clean upstream DNS, and FlakeHub fast-reject rules exist";
     after = [ "network-online.target" ];
     wants = [ "network-online.target" ];
     serviceConfig = {
@@ -1582,8 +1582,25 @@
           ip6tables -t mangle -I FORWARD 1 -o v6tun0 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1400
         ip6tables -t mangle -C FORWARD -i v6tun0 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1400 2>/dev/null || \
           ip6tables -t mangle -I FORWARD 1 -i v6tun0 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1400
+        ip6tables -C FORWARD -p icmpv6 --icmpv6-type packet-too-big -j ACCEPT 2>/dev/null || \
+          ip6tables -I FORWARD 1 -p icmpv6 --icmpv6-type packet-too-big -j ACCEPT
         ip6tables -C FORWARD -d 2606:c220:6000::1 -j REJECT --reject-with icmp6-addr-unreachable 2>/dev/null || \
           ip6tables -I FORWARD 1 -d 2606:c220:6000::1 -j REJECT --reject-with icmp6-addr-unreachable
+
+        NEED_DNSMASQ_RESTART=0
+        if [ -f /etc/dnsmasq.conf ] && grep -q "^ra-param=br0,10,600$" /etc/dnsmasq.conf; then
+          sed -i "s/^ra-param=br0,10,600$/ra-param=br0,mtu:1460,10,600/" /etc/dnsmasq.conf
+          NEED_DNSMASQ_RESTART=1
+        fi
+        if [ -f /tmp/resolv.dnsmasq ] && grep -qE "205\.171\.|2001:470:b:68e::80" /tmp/resolv.dnsmasq; then
+          printf "server=1.1.1.1\nserver=1.0.0.1\nserver=2606:4700:4700::1111\nserver=2606:4700:4700::1001\n" > /tmp/resolv.dnsmasq
+          NEED_DNSMASQ_RESTART=1
+        fi
+        if [ "$NEED_DNSMASQ_RESTART" = "1" ]; then
+          killall dnsmasq 2>/dev/null || true
+          sleep 1
+          dnsmasq --log-async
+        fi
       '
     '';
   };
