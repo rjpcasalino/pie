@@ -582,7 +582,6 @@ class LinearBroadcaster:
                 "-vf", vf,
                 "-c:v", "h264_vaapi",
                 "-profile:v", "main",
-                "-level:v", "4.0",
                 "-rc_mode", "VBR",
                 "-b:v", "2500k",
                 "-maxrate", "3500k",
@@ -621,8 +620,6 @@ class LinearBroadcaster:
             "-flush_packets", "1",
             "-output_ts_offset", f"{ts_offset:.3f}",
             "-f", "tee",
-            "-map", "0:v:0",
-            "-map", "0:a:0?",
             f"[f=hls:hls_time=2:hls_list_size=8:hls_flags=delete_segments+append_list+discont_start+independent_segments+temp_file:hls_segment_filename={hls_seg}]{hls_m3u8}|[f=mpegts]pipe:1",
         ]
         return cmd
@@ -728,9 +725,13 @@ class LinearBroadcaster:
 
                 elapsed = max(0.5, time.monotonic() - started_at)
                 err_txt = "\n".join(last_err)
-                if bytes_sent == 0 and self.use_vaapi and not self.skip_event.is_set():
-                    print(f"[broadcaster] VAAPI failed ({err_txt[:200]}), falling back to software x264", flush=True)
-                    self.use_vaapi = False
+                if proc.returncode != 0 and elapsed < 4.0 and not self.skip_event.is_set():
+                    if self.use_vaapi:
+                        print(f"[broadcaster] VAAPI failed ({err_txt[-200:]}), falling back to software x264", flush=True)
+                        self.use_vaapi = False
+                        continue
+                    print(f"[broadcaster] ffmpeg exited early ({err_txt[-200:]}), backing off 2s", flush=True)
+                    time.sleep(2.0)
                     continue
 
                 self.ts_offset += elapsed
