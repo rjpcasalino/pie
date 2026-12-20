@@ -1,0 +1,1326 @@
+#!/usr/bin/env python3
+"""
+Forever Toons — 24/7 Virtual Classic Cartoon Broadcast Channel,
+Archive Vault, and MeTV Toons OTA DVR for homenet (bufflehead.home.arpa).
+
+Built on immortal primitives: POSIX files + SQLite + FFmpeg + HTTP/HLS/MPEG-TS.
+"""
+import datetime
+import hashlib
+import html
+import http.server
+import json
+import os
+import queue
+import random
+import re
+import shutil
+import signal
+import socketserver
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+PORT = int(os.environ.get("TOONS_PORT", "8097"))
+DATA_DIR = Path(os.environ.get("TOONS_DATA_DIR", "/var/lib/forever-toons"))
+HLS_DIR = Path(os.environ.get("TOONS_HLS_DIR", "/run/forever-toons/hls"))
+VAULT_DIR = Path(os.environ.get("TOONS_VAULT_DIR", "/mnt/mybook/media/Toons"))
+OTA_DIR = VAULT_DIR / "OTA"
+SCAN_DIRS = [
+    Path(p.strip())
+    for p in os.environ.get(
+        "TOONS_SCAN_DIRS",
+        "/mnt/mybook/media/TV/Looney Tunes (1930),"
+        "/mnt/mybook/media/TV/Tiny Toon Adventures (1990),"
+        "/mnt/mybook/media/Toons",
+    ).split(",")
+    if p.strip()
+]
+METV_STREAM_URL = os.environ.get(
+    "TOONS_METV_URL",
+    "http://192.168.12.92:9981/stream/channelid/979454333?profile=pass",
+)
+FFMPEG_BIN = os.environ.get("TOONS_FFMPEG", "ffmpeg")
+FFPROBE_BIN = os.environ.get("TOONS_FFPROBE", "ffprobe")
+STATIC_DIR = Path(__file__).resolve().parent
+DB_PATH = DATA_DIR / "vault.db"
+
+VIDEO_EXTS = {".mkv", ".mp4", ".m4v", ".avi", ".ts", ".webm", ".mov"}
+TIER_RANK = {"BLURAY": 3, "DVD": 2, "OTA": 1, "UNKNOWN": 0}
+IDLE_TIMEOUT_SEC = 90.0
+
+DB_LOCK = threading.RLock()
+
+
+def db_connect():
+    conn = sqlite3.connect(str(DB_PATH), timeout=30.0, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    return conn
+
+
+def init_db():
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    HLS_DIR.mkdir(parents=True, exist_ok=True)
+    OTA_DIR.mkdir(parents=True, exist_ok=True)
+    with DB_LOCK:
+        c = db_connect()
+        c.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS cartoons (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                path TEXT UNIQUE NOT NULL,
+                canonical_key TEXT NOT NULL,
+                title TEXT NOT NULL,
+                series TEXT NOT NULL DEFAULT 'Classic Toons',
+                year INTEGER,
+                director TEXT DEFAULT '',
+                duration_sec REAL NOT NULL,
+                width INTEGER DEFAULT 0,
+                height INTEGER DEFAULT 0,
+                size_bytes INTEGER DEFAULT 0,
+                mtime REAL DEFAULT 0,
+                source_tier TEXT NOT NULL DEFAULT 'DVD',
+                superseded INTEGER NOT NULL DEFAULT 0,
+                favorite INTEGER NOT NULL DEFAULT 0,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                play_count INTEGER NOT NULL DEFAULT 0,
+                last_played_at REAL DEFAULT 0,
+                added_at REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS schedule (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                cartoon_id INTEGER NOT NULL REFERENCES cartoons(id) ON DELETE CASCADE,
+                start_ts REAL NOT NULL,
+                end_ts REAL NOT NULL,
+                block_name TEXT NOT NULL DEFAULT 'Forever Toons'
+            );
+            CREATE INDEX IF NOT EXISTS idx_schedule_time ON schedule(start_ts, end_ts);
+
+            CREATE TABLE IF NOT EXISTS dvr_jobs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                channel_name TEXT NOT NULL DEFAULT 'MeTV Toons (44.7)',
+                stream_url TEXT NOT NULL,
+                start_ts REAL NOT NULL,
+                duration_sec INTEGER NOT NULL,
+                trim_ads INTEGER NOT NULL DEFAULT 1,
+                status TEXT NOT NULL DEFAULT 'queued',
+                output_path TEXT DEFAULT '',
+                log TEXT DEFAULT '',
+                created_at REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS dvr_rules (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                days_of_week TEXT NOT NULL DEFAULT '0,1,2,3,4,5,6',
+                start_hhmm TEXT NOT NULL,
+                duration_min INTEGER NOT NULL DEFAULT 60,
+                trim_ads INTEGER NOT NULL DEFAULT 1,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                last_triggered_date TEXT DEFAULT ''
+            );
+
+            CREATE TABLE IF NOT EXISTS meta (
+                key TEXT PRIMARY KEY,
+                value TEXT
+            );
+            """
+        )
+        # Seed one disabled example rule if rules table is empty
+        cnt = c.execute("SELECT COUNT(*) FROM dvr_rules").fetchone()[0]
+        if cnt == 0:
+            c.execute(
+                """INSERT INTO dvr_rules (name, days_of_week, start_hhmm, duration_min, trim_ads, enabled)
+                   VALUES (?, ?, ?, ?, 1, 0)""",
+                ("Saturday Morning MeTV Toons", "5", "08:00", 60),
+            )
+            c.execute(
+                """INSERT INTO dvr_rules (name, days_of_week, start_hhmm, duration_min, trim_ads, enabled)
+                   VALUES (?, ?, ?, ?, 1, 0)""",
+                ("Weekday Toon In With Me", "0,1,2,3,4", "07:00", 60),
+            )
+        c.commit()
+        c.close()
+
+
+def canonicalize(series: str, title: str) -> str:
+    s = f"{series} {title}".lower()
+    s = re.sub(r"\(\d{4}\)", "", s)
+    s = re.sub(r"[^a-z0-9]+", "", s)
+    return s
+
+
+def parse_cartoon_metadata(path: Path):
+    parts = [p for p in path.parts]
+    stem = path.stem
+    series = "Classic Toons"
+    year = None
+    director = ""
+    tier = "DVD"
+
+    path_upper = str(path).upper()
+    if "/OTA/" in path_upper or "METV" in path_upper:
+        tier = "OTA"
+    elif "BLURAY" in path_upper or "BLU-RAY" in path_upper or "1080P" in path_upper:
+        tier = "BLURAY"
+
+    for p in parts:
+        pl = p.lower()
+        if "looney tunes" in pl:
+            series = "Looney Tunes"
+        elif "tiny toon" in pl:
+            series = "Tiny Toon Adventures"
+        elif "charlie brown" in pl:
+            series = "Peanuts"
+        elif "popeye" in pl:
+            series = "Popeye"
+        elif "tom and jerry" in pl or "tom & jerry" in pl:
+            series = "Tom & Jerry"
+
+    # Pattern: "Looney Tunes - 1946 - The Big Snooze (Bob Clampett)"
+    m = re.match(r"^(?:Looney Tunes\s*-\s*)?(?:S(\d{4})E\d+\s*-\s*|(\d{4})\s*-\s*)(.+)$", stem, re.I)
+    if m:
+        year = int(m.group(1) or m.group(2))
+        rest = m.group(3).strip()
+        dm = re.search(r"\(([^()]+)\)$", rest)
+        if dm and not dm.group(1).isdigit():
+            director = dm.group(1).strip()
+            rest = rest[: dm.start()].strip()
+        title = rest
+    else:
+        ym = re.search(r"\((\d{4})\)", stem)
+        if ym:
+            year = int(ym.group(1))
+        title = re.sub(r"\s*\(\d{4}\)\s*", " ", stem).strip()
+        # Clean raw MakeMKV disc track names like C1_t00
+        if re.match(r"^[A-Z]\d+_t\d+$", title):
+            parent = path.parent.name
+            title = f"{series} ({parent} • {title})"
+
+    return {
+        "title": title or stem,
+        "series": series,
+        "year": year,
+        "director": director,
+        "source_tier": tier,
+        "canonical_key": canonicalize(series, title or stem),
+    }
+
+
+def probe_video(path: Path):
+    try:
+        out = subprocess.check_output(
+            [
+                FFPROBE_BIN,
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "format=duration:stream=width,height",
+                "-of",
+                "json",
+                str(path),
+            ],
+            stderr=subprocess.DEVNULL,
+            timeout=15,
+        )
+        data = json.loads(out)
+        dur = float(data.get("format", {}).get("duration") or 0.0)
+        streams = data.get("streams") or [{}]
+        w = int(streams[0].get("width") or 0)
+        h = int(streams[0].get("height") or 0)
+        return dur, w, h
+    except Exception:
+        return 0.0, 0, 0
+
+
+def scan_vault():
+    found_paths = set()
+    added = 0
+    updated = 0
+    now = time.time()
+
+    with DB_LOCK:
+        c = db_connect()
+        existing = {
+            row["path"]: (row["id"], row["mtime"], row["size_bytes"])
+            for row in c.execute("SELECT id, path, mtime, size_bytes FROM cartoons").fetchall()
+        }
+        c.close()
+
+    to_upsert = []
+    for base in SCAN_DIRS:
+        if not base.exists():
+            continue
+        for root, dirs, files in os.walk(base):
+            # Skip hidden/incoming/featurettes folders
+            dirs[:] = [
+                d
+                for d in sorted(dirs)
+                if not d.startswith(".") and d.lower() not in ("featurettes", "specials", "extras")
+            ]
+            for fn in sorted(files):
+                if fn.startswith("."):
+                    continue
+                p = Path(root) / fn
+                if p.suffix.lower() not in VIDEO_EXTS:
+                    continue
+                try:
+                    st = p.stat()
+                except OSError:
+                    continue
+                if st.st_size < 1_000_000:
+                    continue
+                sp = str(p)
+                found_paths.add(sp)
+                prev = existing.get(sp)
+                if prev and abs(prev[1] - st.st_mtime) < 1.0 and prev[2] == st.st_size:
+                    continue
+                dur, w, h = probe_video(p)
+                if dur < 60.0:
+                    continue
+                meta = parse_cartoon_metadata(p)
+                if h >= 1000 and meta["source_tier"] == "DVD":
+                    meta["source_tier"] = "BLURAY"
+                to_upsert.append((sp, meta, dur, w, h, st.st_size, st.st_mtime))
+
+    with DB_LOCK:
+        c = db_connect()
+        for sp, meta, dur, w, h, sz, mt in to_upsert:
+            if sp in existing:
+                c.execute(
+                    """UPDATE cartoons
+                       SET canonical_key=?, title=?, series=?, year=?, director=?,
+                           duration_sec=?, width=?, height=?, size_bytes=?, mtime=?, source_tier=?
+                       WHERE path=?""",
+                    (
+                        meta["canonical_key"],
+                        meta["title"],
+                        meta["series"],
+                        meta["year"],
+                        meta["director"],
+                        dur,
+                        w,
+                        h,
+                        sz,
+                        mt,
+                        meta["source_tier"],
+                        sp,
+                    ),
+                )
+                updated += 1
+            else:
+                c.execute(
+                    """INSERT INTO cartoons
+                       (path, canonical_key, title, series, year, director, duration_sec,
+                        width, height, size_bytes, mtime, source_tier, added_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        sp,
+                        meta["canonical_key"],
+                        meta["title"],
+                        meta["series"],
+                        meta["year"],
+                        meta["director"],
+                        dur,
+                        w,
+                        h,
+                        sz,
+                        mt,
+                        meta["source_tier"],
+                        now,
+                    ),
+                )
+                added += 1
+
+        # Remove vanished files
+        removed = 0
+        for sp in list(existing.keys()):
+            if sp not in found_paths and not os.path.exists(sp):
+                c.execute("DELETE FROM cartoons WHERE path=?", (sp,))
+                removed += 1
+
+        # Quality upgrade deduplication: supersede lower-tier copies with same canonical_key
+        rows = c.execute("SELECT id, canonical_key, source_tier, width FROM cartoons").fetchall()
+        best_by_key = {}
+        for r in rows:
+            rank = (TIER_RANK.get(r["source_tier"], 0), r["width"] or 0, r["id"])
+            k = r["canonical_key"]
+            if k not in best_by_key or rank > best_by_key[k][0]:
+                best_by_key[k] = (rank, r["id"])
+        for r in rows:
+            is_best = best_by_key[r["canonical_key"]][1] == r["id"]
+            c.execute("UPDATE cartoons SET superseded=? WHERE id=?", (0 if is_best else 1, r["id"]))
+
+        c.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES('last_scan', ?)",
+            (str(int(now)),),
+        )
+        c.commit()
+        total = c.execute("SELECT COUNT(*) FROM cartoons WHERE enabled=1 AND superseded=0").fetchone()[0]
+        c.close()
+
+    ensure_schedule()
+    print(f"[vault] scan done: total={total} added={added} updated={updated} removed={removed}", flush=True)
+    return {"total": total, "added": added, "updated": updated, "removed": removed}
+
+
+def block_for_timestamp(ts: float) -> str:
+    dt = datetime.datetime.fromtimestamp(ts)
+    h = dt.hour
+    wd = dt.weekday()
+    if wd in (5, 6) and 6 <= h < 12:
+        return "Saturday Morning Forever" if wd == 5 else "Sunday Morning Funnies"
+    if 6 <= h < 11:
+        return "Morning Matinee"
+    if 11 <= h < 17:
+        return "Afternoon Cartoon Block"
+    if 17 <= h < 22:
+        return "Prime Time Classics"
+    return "Late Night Looney"
+
+
+def ensure_schedule(horizon_sec: float = 24 * 3600):
+    now = time.time()
+    with DB_LOCK:
+        c = db_connect()
+        # Prune slots older than 2 hours
+        c.execute("DELETE FROM schedule WHERE end_ts < ?", (now - 7200,))
+        cartoons = c.execute(
+            """SELECT id, series, duration_sec, favorite, play_count
+               FROM cartoons
+               WHERE enabled=1 AND superseded=0 AND duration_sec >= 60"""
+        ).fetchall()
+        if not cartoons:
+            c.commit()
+            c.close()
+            return
+
+        last_row = c.execute("SELECT cartoon_id, end_ts FROM schedule ORDER BY end_ts DESC LIMIT 1").fetchone()
+        if last_row and last_row["end_ts"] > now:
+            cursor = float(last_row["end_ts"])
+            prev_id = last_row["cartoon_id"]
+        else:
+            c.execute("DELETE FROM schedule")
+            cursor = now - 5.0
+            prev_id = None
+
+        # Track scheduled counts in current 24h window to prevent repeats until vault cycles
+        recent = [
+            r["cartoon_id"]
+            for r in c.execute("SELECT cartoon_id FROM schedule ORDER BY start_ts DESC LIMIT ?", (max(1, len(cartoons) - 1),)).fetchall()
+        ]
+        recent_set = set(recent)
+
+        rng = random.Random()
+        while cursor < now + horizon_sec:
+            pool = [x for x in cartoons if x["id"] not in recent_set]
+            if not pool:
+                recent_set.clear()
+                pool = [x for x in cartoons if x["id"] != prev_id] or list(cartoons)
+            block = block_for_timestamp(cursor)
+            weights = []
+            for x in pool:
+                w = 1.0
+                if x["favorite"]:
+                    w *= 2.2
+                # Slightly favor Golden Age Looney Tunes during Morning/Late Night blocks
+                if x["series"] == "Looney Tunes" and ("Morning" in block or "Looney" in block):
+                    w *= 1.8
+                weights.append(w)
+            pick = rng.choices(pool, weights=weights, k=1)[0]
+            dur = max(60.0, float(pick["duration_sec"]))
+            c.execute(
+                "INSERT INTO schedule (cartoon_id, start_ts, end_ts, block_name) VALUES (?, ?, ?, ?)",
+                (pick["id"], cursor, cursor + dur, block),
+            )
+            cursor += dur
+            prev_id = pick["id"]
+            recent_set.add(pick["id"])
+        c.commit()
+        c.close()
+
+
+def get_current_slot(now=None):
+    if now is None:
+        now = time.time()
+    ensure_schedule()
+    with DB_LOCK:
+        c = db_connect()
+        row = c.execute(
+            """SELECT s.id AS slot_id, s.start_ts, s.end_ts, s.block_name,
+                      k.id AS cartoon_id, k.path, k.title, k.series, k.year, k.director,
+                      k.duration_sec, k.source_tier, k.favorite, k.play_count, k.width, k.height
+               FROM schedule s
+               JOIN cartoons k ON k.id = s.cartoon_id
+               WHERE s.start_ts <= ? AND s.end_ts > ?
+               ORDER BY s.start_ts DESC LIMIT 1""",
+            (now, now),
+        ).fetchone()
+        c.close()
+        return dict(row) if row else None
+
+
+def skip_current_slot():
+    now = time.time()
+    with DB_LOCK:
+        c = db_connect()
+        cur = c.execute(
+            "SELECT id, start_ts, end_ts FROM schedule WHERE start_ts <= ? AND end_ts > ? ORDER BY start_ts DESC LIMIT 1",
+            (now, now),
+        ).fetchone()
+        if cur:
+            # Shift all future slots backward so next slot starts RIGHT NOW
+            delta = float(cur["end_ts"]) - now
+            c.execute("DELETE FROM schedule WHERE id <= ?", (cur["id"],))
+            c.execute("UPDATE schedule SET start_ts = start_ts - ?, end_ts = end_ts - ?", (delta, delta))
+            c.commit()
+        c.close()
+    ensure_schedule()
+    BROADCASTER.force_next()
+    return get_current_slot()
+
+
+class LinearBroadcaster:
+    """
+    On-demand 24/7 linear channel broadcaster.
+    Spins up hardware VAAPI (Intel Quick Sync) H.264 + AAC MPEG-TS + HLS encoding
+    when any viewer tunes in, seeks directly to the live broadcast clock offset,
+    chains smoothly into each subsequent cartoon with continuous monotonic PTS,
+    and powers down cleanly after IDLE_TIMEOUT_SEC with zero viewers.
+    """
+
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.clients = set()  # set of queue.Queue for /stream.ts subscribers
+        self.last_viewer_ts = 0.0
+        self.running = False
+        self.stop_event = threading.Event()
+        self.skip_event = threading.Event()
+        self.proc = None
+        self.thread = None
+        self.ts_offset = 0.0
+        self.use_vaapi = os.path.exists("/dev/dri/renderD128")
+        self.current_playing = None
+
+    def touch_viewer(self):
+        with self.lock:
+            self.last_viewer_ts = time.time()
+            if not self.running:
+                self._start_locked()
+
+    def subscribe_ts(self):
+        q = queue.Queue(maxsize=128)
+        with self.lock:
+            self.clients.add(q)
+            self.last_viewer_ts = time.time()
+            if not self.running:
+                self._start_locked()
+        return q
+
+    def unsubscribe_ts(self, q):
+        with self.lock:
+            self.clients.discard(q)
+
+    def force_next(self):
+        with self.lock:
+            self.skip_event.set()
+            if self.proc and self.proc.poll() is None:
+                try:
+                    self.proc.terminate()
+                except Exception:
+                    pass
+
+    def viewer_count(self):
+        with self.lock:
+            hls_active = 1 if (self.running and (time.time() - self.last_viewer_ts) < 25.0 and len(self.clients) == 0) else 0
+            return len(self.clients) + hls_active
+
+    def _start_locked(self):
+        self.running = True
+        self.stop_event.clear()
+        self.skip_event.clear()
+        self.ts_offset = 0.0
+        # Clean stale HLS segments
+        HLS_DIR.mkdir(parents=True, exist_ok=True)
+        for p in HLS_DIR.glob("*"):
+            try:
+                p.unlink()
+            except OSError:
+                pass
+        self.thread = threading.Thread(target=self._run_loop, name="forever-toons-broadcaster", daemon=True)
+        self.thread.start()
+
+    def _build_ffmpeg_cmd(self, path: str, seek_sec: float, ts_offset: float, use_vaapi: bool):
+        hls_m3u8 = str(HLS_DIR / "live.m3u8")
+        hls_seg = str(HLS_DIR / "seg_%06d.ts")
+        cmd = [FFMPEG_BIN, "-hide_banner", "-loglevel", "warning", "-re"]
+        if use_vaapi:
+            cmd += ["-vaapi_device", "/dev/dri/renderD128"]
+        if seek_sec > 1.0:
+            cmd += ["-ss", f"{seek_sec:.3f}"]
+        cmd += ["-i", path, "-map", "0:v:0", "-map", "0:a:0?"]
+
+        if use_vaapi:
+            vf = (
+                "yadif=mode=0:parity=-1:deint=1,"
+                "scale=1280:720:force_original_aspect_ratio=decrease,"
+                "pad=1280:720:(ow-iw)/2:(oh-ih)/2:black,"
+                "fps=30,format=nv12,hwupload"
+            )
+            cmd += [
+                "-vf", vf,
+                "-c:v", "h264_vaapi",
+                "-b:v", "3500k",
+                "-maxrate", "4500k",
+                "-bufsize", "7000k",
+                "-g", "60",
+                "-keyint_min", "60",
+            ]
+        else:
+            vf = (
+                "yadif=mode=0:parity=-1:deint=1,"
+                "scale=1280:720:force_original_aspect_ratio=decrease,"
+                "pad=1280:720:(ow-iw)/2:(oh-ih)/2:black,"
+                "fps=30,format=yuv420p"
+            )
+            cmd += [
+                "-vf", vf,
+                "-c:v", "libx264",
+                "-preset", "veryfast",
+                "-tune", "zerolatency",
+                "-b:v", "3000k",
+                "-maxrate", "4000k",
+                "-bufsize", "6000k",
+                "-g", "60",
+                "-keyint_min", "60",
+                "-sc_threshold", "0",
+            ]
+
+        cmd += [
+            "-c:a", "aac",
+            "-ar", "48000",
+            "-ac", "2",
+            "-b:a", "128k",
+            "-af", "aresample=async=1",
+            "-output_ts_offset", f"{ts_offset:.3f}",
+            "-f", "tee",
+            "-map", "0:v:0",
+            "-map", "0:a:0?",
+            f"[f=hls:hls_time=2:hls_list_size=8:hls_flags=delete_segments+append_list+discont_start+independent_segments:hls_segment_filename={hls_seg}]{hls_m3u8}|[f=mpegts]pipe:1",
+        ]
+        return cmd
+
+    def _run_loop(self):
+        print(f"[broadcaster] started (vaapi={self.use_vaapi})", flush=True)
+        try:
+            while not self.stop_event.is_set():
+                with self.lock:
+                    idle = (time.time() - self.last_viewer_ts) > IDLE_TIMEOUT_SEC and len(self.clients) == 0
+                if idle:
+                    print("[broadcaster] idle timeout reached; standing by (0% CPU)", flush=True)
+                    break
+
+                slot = get_current_slot()
+                if not slot:
+                    time.sleep(2.0)
+                    continue
+
+                now = time.time()
+                seek = max(0.0, now - float(slot["start_ts"]))
+                if seek >= float(slot["duration_sec"]) - 2.0:
+                    time.sleep(1.0)
+                    continue
+
+                self.current_playing = slot
+                with DB_LOCK:
+                    c = db_connect()
+                    c.execute(
+                        "UPDATE cartoons SET play_count = play_count + 1, last_played_at = ? WHERE id = ?",
+                        (now, slot["cartoon_id"]),
+                    )
+                    c.commit()
+                    c.close()
+
+                self.skip_event.clear()
+                started_at = time.monotonic()
+                cmd = self._build_ffmpeg_cmd(slot["path"], seek, self.ts_offset, self.use_vaapi)
+                print(
+                    f"[broadcaster] ON AIR: {slot['title']} ({slot['series']}, {slot['year'] or '?'}) "
+                    f"seek={seek:.1f}s offset={self.ts_offset:.1f}s",
+                    flush=True,
+                )
+
+                proc = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    bufsize=65536,
+                )
+                with self.lock:
+                    self.proc = proc
+
+                bytes_sent = 0
+                try:
+                    while True:
+                        chunk = proc.stdout.read(188 * 64)
+                        if not chunk:
+                            break
+                        bytes_sent += len(chunk)
+                        with self.lock:
+                            if len(self.clients) > 0:
+                                self.last_viewer_ts = time.time()
+                            dead = []
+                            for q in list(self.clients):
+                                try:
+                                    q.put_nowait(chunk)
+                                except queue.Full:
+                                    # Drop oldest packet for slow client
+                                    try:
+                                        q.get_nowait()
+                                        q.put_nowait(chunk)
+                                    except Exception:
+                                        dead.append(q)
+                            for q in dead:
+                                self.clients.discard(q)
+                        if (time.time() - self.last_viewer_ts) > IDLE_TIMEOUT_SEC and len(self.clients) == 0:
+                            proc.terminate()
+                            break
+                finally:
+                    err_txt = ""
+                    try:
+                        err_txt = proc.stderr.read().decode("utf-8", "ignore").strip()
+                    except Exception:
+                        pass
+                    proc.wait(timeout=5)
+                    with self.lock:
+                        self.proc = None
+
+                elapsed = max(0.5, time.monotonic() - started_at)
+                if bytes_sent == 0 and self.use_vaapi and not self.skip_event.is_set():
+                    print(f"[broadcaster] VAAPI failed ({err_txt[:200]}), falling back to software x264", flush=True)
+                    self.use_vaapi = False
+                    continue
+
+                self.ts_offset += elapsed
+                if err_txt and not self.skip_event.is_set():
+                    print(f"[broadcaster] ffmpeg note: {err_txt.splitlines()[-1][:180]}", flush=True)
+        finally:
+            with self.lock:
+                self.running = False
+                self.current_playing = None
+            print("[broadcaster] stopped", flush=True)
+
+
+BROADCASTER = LinearBroadcaster()
+
+
+def trim_commercials(src_path: Path, dst_path: Path):
+    """
+    Detect commercial breaks via blackdetect + silence heuristic on OTA ATSC captures.
+    Only cuts clusters of black-frame transitions lasting 60s-270s (classic TV ad pods).
+    Always falls back cleanly to lossless remux if uncertain, never losing show content.
+    """
+    dur, _, _ = probe_video(src_path)
+    if dur < 180.0:
+        shutil.copy2(src_path, dst_path)
+        return "too short to trim; kept intact"
+
+    try:
+        proc = subprocess.run(
+            [
+                FFMPEG_BIN,
+                "-hide_banner",
+                "-i",
+                str(src_path),
+                "-vf",
+                "blackdetect=d=0.35:pix_th=0.10",
+                "-an",
+                "-f",
+                "null",
+                "-",
+            ],
+            stderr=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            text=True,
+            timeout=600,
+        )
+        blacks = []
+        for ln in proc.stderr.splitlines():
+            m = re.search(r"black_start:([\d.]+)\s+black_end:([\d.]+)\s+black_duration:([\d.]+)", ln)
+            if m:
+                blacks.append((float(m.group(1)), float(m.group(2))))
+
+        # Cluster black frames that occur within 45s of each other (typical 15s/30s commercials)
+        pods = []
+        if len(blacks) >= 3:
+            cluster = [blacks[0]]
+            for b in blacks[1:]:
+                if b[0] - cluster[-1][1] <= 48.0:
+                    cluster.append(b)
+                else:
+                    if len(cluster) >= 3:
+                        span = cluster[-1][1] - cluster[0][0]
+                        if 60.0 <= span <= 270.0:
+                            pods.append((cluster[0][0], cluster[-1][1]))
+                    cluster = [b]
+            if len(cluster) >= 3:
+                span = cluster[-1][1] - cluster[0][0]
+                if 60.0 <= span <= 270.0:
+                    pods.append((cluster[0][0], cluster[-1][1]))
+
+        # Build keep segments
+        keeps = []
+        pos = 0.0
+        for a, b in pods:
+            if a - pos > 20.0:
+                keeps.append((pos, a))
+            pos = b
+        if dur - pos > 20.0:
+            keeps.append((pos, dur))
+
+        kept_dur = sum(b - a for a, b in keeps)
+        if not pods or kept_dur < dur * 0.50:
+            # Conservative safeguard: remux cleanly without cutting
+            subprocess.run(
+                [FFMPEG_BIN, "-y", "-v", "error", "-i", str(src_path), "-c", "copy", str(dst_path)],
+                check=True,
+                timeout=300,
+            )
+            return f"remuxed intact ({len(blacks)} black cues, no confident ad pods)"
+
+        # Cut & concat kept segments cleanly
+        tmp_dir = src_path.parent / f".trim_{int(time.time())}"
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        seg_files = []
+        try:
+            for idx, (a, b) in enumerate(keeps):
+                seg = tmp_dir / f"seg_{idx:02d}.mkv"
+                subprocess.run(
+                    [
+                        FFMPEG_BIN, "-y", "-v", "error",
+                        "-ss", f"{a:.2f}", "-to", f"{b:.2f}",
+                        "-i", str(src_path), "-c", "copy", str(seg),
+                    ],
+                    check=True,
+                    timeout=180,
+                )
+                seg_files.append(seg)
+            list_file = tmp_dir / "concat.txt"
+            list_file.write_text("\n".join(f"file '{s}'" for s in seg_files))
+            subprocess.run(
+                [
+                    FFMPEG_BIN, "-y", "-v", "error",
+                    "-f", "concat", "-safe", "0", "-i", str(list_file),
+                    "-c", "copy", str(dst_path),
+                ],
+                check=True,
+                timeout=300,
+            )
+            trimmed = dur - kept_dur
+            return f"trimmed {len(pods)} ad pods (-{trimmed:.0f}s, kept {kept_dur/60:.1f}m)"
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+    except Exception as e:
+        subprocess.run(
+            [FFMPEG_BIN, "-y", "-v", "error", "-i", str(src_path), "-c", "copy", str(dst_path)],
+            check=False,
+            timeout=300,
+        )
+        return f"remuxed intact (trim fallback: {e})"
+
+
+def dvr_worker_loop():
+    incoming = OTA_DIR / ".incoming"
+    incoming.mkdir(parents=True, exist_ok=True)
+
+    while True:
+        try:
+            now = time.time()
+            dt = datetime.datetime.fromtimestamp(now)
+            today_str = dt.strftime("%Y-%m-%d")
+            hhmm = dt.strftime("%H:%M")
+            wd = str(dt.weekday())
+
+            # Check recurring rules
+            with DB_LOCK:
+                c = db_connect()
+                rules = c.execute("SELECT * FROM dvr_rules WHERE enabled=1").fetchall()
+                for r in rules:
+                    days = [x.strip() for x in r["days_of_week"].split(",") if x.strip()]
+                    if wd in days and r["start_hhmm"] == hhmm and r["last_triggered_date"] != today_str:
+                        c.execute(
+                            """INSERT INTO dvr_jobs (title, stream_url, start_ts, duration_sec, trim_ads, status, created_at)
+                               VALUES (?, ?, ?, ?, ?, 'queued', ?)""",
+                            (r["name"], METV_STREAM_URL, now, int(r["duration_min"]) * 60, r["trim_ads"], now),
+                        )
+                        c.execute("UPDATE dvr_rules SET last_triggered_date=? WHERE id=?", (today_str, r["id"]))
+                # Pick one due job
+                job = c.execute(
+                    "SELECT * FROM dvr_jobs WHERE status='queued' AND start_ts <= ? ORDER BY start_ts ASC LIMIT 1",
+                    (now,),
+                ).fetchone()
+                if job:
+                    c.execute("UPDATE dvr_jobs SET status='recording', log='Capturing from MeTV Toons (44.7)...' WHERE id=?", (job["id"],))
+                c.commit()
+                c.close()
+
+            if job:
+                jid = job["id"]
+                safe_title = re.sub(r"[^A-Za-z0-9 _-]+", "", job["title"]).strip() or "MeTV Toons"
+                stamp = datetime.datetime.fromtimestamp(now).strftime("%Y-%m-%d %H%M")
+                raw_ts = incoming / f"{safe_title} - {stamp}.ts"
+                final_mkv = OTA_DIR / f"{safe_title} - {stamp}.mkv"
+                try:
+                    print(f"[dvr] recording job #{jid}: {safe_title} ({job['duration_sec']}s)", flush=True)
+                    subprocess.run(
+                        [
+                            FFMPEG_BIN, "-y", "-v", "error",
+                            "-i", job["stream_url"],
+                            "-t", str(int(job["duration_sec"])),
+                            "-c", "copy",
+                            str(raw_ts),
+                        ],
+                        check=True,
+                        timeout=int(job["duration_sec"]) + 120,
+                    )
+                    if not raw_ts.exists() or raw_ts.stat().st_size < 1_000_000:
+                        raise RuntimeError("captured file empty or too small")
+
+                    with DB_LOCK:
+                        c = db_connect()
+                        c.execute("UPDATE dvr_jobs SET status='processing', log='Trimming commercials & remuxing...' WHERE id=?", (jid,))
+                        c.commit()
+                        c.close()
+
+                    if job["trim_ads"]:
+                        note = trim_commercials(raw_ts, final_mkv)
+                    else:
+                        subprocess.run(
+                            [FFMPEG_BIN, "-y", "-v", "error", "-i", str(raw_ts), "-c", "copy", str(final_mkv)],
+                            check=True,
+                            timeout=300,
+                        )
+                        note = "remuxed intact (ad-trim disabled)"
+
+                    try:
+                        raw_ts.unlink()
+                    except OSError:
+                        pass
+
+                    with DB_LOCK:
+                        c = db_connect()
+                        c.execute(
+                            "UPDATE dvr_jobs SET status='done', output_path=?, log=? WHERE id=?",
+                            (str(final_mkv), note, jid),
+                        )
+                        c.commit()
+                        c.close()
+                    scan_vault()
+                    print(f"[dvr] job #{jid} complete: {final_mkv.name} ({note})", flush=True)
+                except Exception as e:
+                    with DB_LOCK:
+                        c = db_connect()
+                        c.execute("UPDATE dvr_jobs SET status='failed', log=? WHERE id=?", (str(e)[:400], jid))
+                        c.commit()
+                        c.close()
+                    print(f"[dvr] job #{jid} failed: {e}", flush=True)
+        except Exception as e:
+            print(f"[dvr] loop error: {e}", flush=True)
+        time.sleep(10.0)
+
+
+def build_epg_xml() -> bytes:
+    ensure_schedule()
+    now = time.time()
+    tz_offset = time.strftime("%z")
+    with DB_LOCK:
+        c = db_connect()
+        rows = c.execute(
+            """SELECT s.start_ts, s.end_ts, s.block_name, k.title, k.series, k.year, k.director, k.source_tier
+               FROM schedule s
+               JOIN cartoons k ON k.id = s.cartoon_id
+               WHERE s.end_ts >= ?
+               ORDER BY s.start_ts ASC LIMIT 200""",
+            (now - 600,),
+        ).fetchall()
+        c.close()
+
+    def fmt(ts):
+        return datetime.datetime.fromtimestamp(ts).strftime("%Y%m%d%H%M%S") + " " + tz_offset
+
+    lines = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<tv generator-info-name="forever-toons">',
+        '  <channel id="forever-toons.home.arpa">',
+        "    <display-name>Forever Toons</display-name>",
+        "    <display-name>99.1</display-name>",
+        "  </channel>",
+    ]
+    for r in rows:
+        title = html.escape(r["title"])
+        series = html.escape(r["series"])
+        bits = [series]
+        if r["year"]:
+            bits.append(str(r["year"]))
+        if r["director"]:
+            bits.append(f"Dir. {r['director']}")
+        bits.append(f"[{r['source_tier']}]")
+        bits.append(r["block_name"])
+        desc = html.escape(" • ".join(bits))
+        lines.append(
+            f'  <programme start="{fmt(r["start_ts"])}" stop="{fmt(r["end_ts"])}" channel="forever-toons.home.arpa">'
+        )
+        lines.append(f"    <title lang=\"en\">{title}</title>")
+        lines.append(f"    <sub-title lang=\"en\">{series}</sub-title>")
+        lines.append(f"    <desc lang=\"en\">{desc}</desc>")
+        lines.append('    <category lang="en">Animation</category>')
+        lines.append("  </programme>")
+    lines.append("</tv>")
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def _send_json(self, obj, status=200):
+        raw = json.dumps(obj).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _send_bytes(self, data: bytes, ctype: str, status=200, cache="no-store"):
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Cache-Control", cache)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _read_json(self):
+        n = int(self.headers.get("Content-Length", "0") or 0)
+        if n <= 0:
+            return {}
+        return json.loads(self.rfile.read(n).decode("utf-8"))
+
+    def do_GET(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+
+        if path in ("/", "/index.html"):
+            html_file = STATIC_DIR / "index.html"
+            self._send_bytes(html_file.read_bytes(), "text/html; charset=utf-8")
+            return
+
+        if path == "/playlist.m3u":
+            host = self.headers.get("Host") or f"192.168.12.122:{PORT}"
+            scheme = "https" if self.headers.get("X-Forwarded-Proto") == "https" else "http"
+            m3u = (
+                "#EXTM3U\n"
+                '#EXTINF:-1 tvg-id="forever-toons.home.arpa" tvg-name="Forever Toons" tvg-chno="99.1" group-title="Cartoons",Forever Toons\n'
+                f"{scheme}://{host}/stream.ts\n"
+            ).encode("utf-8")
+            self._send_bytes(m3u, "audio/x-mpegurl; charset=utf-8")
+            return
+
+        if path == "/epg.xml":
+            self._send_bytes(build_epg_xml(), "application/xml; charset=utf-8")
+            return
+
+        if path == "/stream.ts":
+            q = BROADCASTER.subscribe_ts()
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "video/mp2t")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                while True:
+                    try:
+                        chunk = q.get(timeout=15.0)
+                    except queue.Empty:
+                        if not BROADCASTER.running:
+                            break
+                        continue
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+            finally:
+                BROADCASTER.unsubscribe_ts(q)
+            return
+
+        if path.startswith("/hls/"):
+            BROADCASTER.touch_viewer()
+            fname = os.path.basename(path)
+            target = HLS_DIR / fname
+            if fname == "live.m3u8":
+                # Wait up to 8s for initial HLS segments on cold start
+                deadline = time.time() + 8.0
+                while time.time() < deadline:
+                    if target.exists() and target.stat().st_size > 40:
+                        break
+                    time.sleep(0.25)
+            if not target.exists():
+                self._send_bytes(b"Stream warming up...", "text/plain", status=503)
+                return
+            ctype = "application/vnd.apple.mpegurl" if fname.endswith(".m3u8") else "video/mp2t"
+            cache = "no-cache" if fname.endswith(".m3u8") else "public, max-age=30"
+            self._send_bytes(target.read_bytes(), ctype, cache=cache)
+            return
+
+        if path == "/api/status":
+            now = time.time()
+            cur = get_current_slot(now)
+            with DB_LOCK:
+                c = db_connect()
+                up_next = [
+                    dict(r)
+                    for r in c.execute(
+                        """SELECT s.id AS slot_id, s.start_ts, s.end_ts, s.block_name,
+                                  k.id AS cartoon_id, k.title, k.series, k.year, k.director,
+                                  k.duration_sec, k.source_tier, k.favorite
+                           FROM schedule s JOIN cartoons k ON k.id = s.cartoon_id
+                           WHERE s.start_ts > ?
+                           ORDER BY s.start_ts ASC LIMIT 12""",
+                        (now,),
+                    ).fetchall()
+                ]
+                stats = dict(
+                    c.execute(
+                        """SELECT COUNT(*) AS total,
+                                  COALESCE(SUM(duration_sec), 0) AS total_sec,
+                                  COALESCE(SUM(size_bytes), 0) AS total_bytes,
+                                  SUM(CASE WHEN favorite=1 THEN 1 ELSE 0 END) AS favorites,
+                                  SUM(CASE WHEN source_tier='OTA' THEN 1 ELSE 0 END) AS ota_count,
+                                  SUM(CASE WHEN source_tier='DVD' THEN 1 ELSE 0 END) AS dvd_count,
+                                  SUM(CASE WHEN source_tier='BLURAY' THEN 1 ELSE 0 END) AS bluray_count
+                           FROM cartoons WHERE enabled=1 AND superseded=0"""
+                    ).fetchone()
+                )
+                active_dvr = [
+                    dict(r)
+                    for r in c.execute(
+                        "SELECT * FROM dvr_jobs ORDER BY id DESC LIMIT 10"
+                    ).fetchall()
+                ]
+                rules = [
+                    dict(r)
+                    for r in c.execute("SELECT * FROM dvr_rules ORDER BY id ASC").fetchall()
+                ]
+                c.close()
+            self._send_json(
+                {
+                    "now_ts": now,
+                    "broadcaster": {
+                        "active": BROADCASTER.running,
+                        "vaapi": BROADCASTER.use_vaapi,
+                        "viewers": BROADCASTER.viewer_count(),
+                    },
+                    "now_playing": cur,
+                    "up_next": up_next,
+                    "stats": stats,
+                    "dvr_jobs": active_dvr,
+                    "dvr_rules": rules,
+                }
+            )
+            return
+
+        if path == "/api/vault":
+            qs = urllib.parse.parse_qs(parsed.query)
+            q = (qs.get("q", [""])[0]).strip().lower()
+            series = (qs.get("series", [""])[0]).strip()
+            with DB_LOCK:
+                c = db_connect()
+                rows = [
+                    dict(r)
+                    for r in c.execute(
+                        """SELECT id, title, series, year, director, duration_sec, width, height,
+                                  size_bytes, source_tier, favorite, play_count, enabled, superseded, path
+                           FROM cartoons WHERE superseded=0 ORDER BY series, year, title"""
+                    ).fetchall()
+                ]
+                c.close()
+            if series:
+                rows = [r for r in rows if r["series"] == series]
+            if q:
+                rows = [
+                    r
+                    for r in rows
+                    if q in r["title"].lower()
+                    or q in r["series"].lower()
+                    or q in (r["director"] or "").lower()
+                    or q in str(r["year"] or "")
+                ]
+            self._send_json({"items": rows, "count": len(rows)})
+            return
+
+        self._send_bytes(b"Not found", "text/plain", status=404)
+
+    def do_POST(self):
+        path = urllib.parse.urlparse(self.path).path
+        body = self._read_json()
+
+        if path == "/api/skip":
+            nxt = skip_current_slot()
+            self._send_json({"ok": True, "now_playing": nxt})
+            return
+
+        if path == "/api/rescan":
+            res = scan_vault()
+            self._send_json({"ok": True, **res})
+            return
+
+        if path == "/api/favorite":
+            cid = int(body.get("cartoon_id") or 0)
+            with DB_LOCK:
+                c = db_connect()
+                row = c.execute("SELECT favorite FROM cartoons WHERE id=?", (cid,)).fetchone()
+                if not row:
+                    c.close()
+                    self._send_json({"ok": False, "error": "not found"}, status=404)
+                    return
+                new_val = 0 if row["favorite"] else 1
+                c.execute("UPDATE cartoons SET favorite=? WHERE id=?", (new_val, cid))
+                c.commit()
+                c.close()
+            self._send_json({"ok": True, "cartoon_id": cid, "favorite": new_val})
+            return
+
+        if path == "/api/play-now":
+            cid = int(body.get("cartoon_id") or 0)
+            now = time.time()
+            with DB_LOCK:
+                c = db_connect()
+                k = c.execute("SELECT id, duration_sec FROM cartoons WHERE id=?", (cid,)).fetchone()
+                if not k:
+                    c.close()
+                    self._send_json({"ok": False, "error": "not found"}, status=404)
+                    return
+                dur = max(60.0, float(k["duration_sec"]))
+                c.execute("DELETE FROM schedule WHERE end_ts > ?", (now,))
+                c.execute(
+                    "INSERT INTO schedule (cartoon_id, start_ts, end_ts, block_name) VALUES (?, ?, ?, ?)",
+                    (cid, now - 1.0, now - 1.0 + dur, "On-Demand Request"),
+                )
+                c.commit()
+                c.close()
+            ensure_schedule()
+            BROADCASTER.force_next()
+            self._send_json({"ok": True, "now_playing": get_current_slot()})
+            return
+
+        if path == "/api/dvr/record":
+            title = (body.get("title") or "MeTV Toons Capture").strip()
+            duration_min = max(1, min(240, int(body.get("duration_min") or 30)))
+            trim_ads = 1 if body.get("trim_ads", True) else 0
+            now = time.time()
+            with DB_LOCK:
+                c = db_connect()
+                cur = c.execute(
+                    """INSERT INTO dvr_jobs (title, stream_url, start_ts, duration_sec, trim_ads, status, created_at)
+                       VALUES (?, ?, ?, ?, ?, 'queued', ?)""",
+                    (title, METV_STREAM_URL, now, duration_min * 60, trim_ads, now),
+                )
+                jid = cur.lastrowid
+                c.commit()
+                c.close()
+            self._send_json({"ok": True, "job_id": jid})
+            return
+
+        if path == "/api/dvr/rules":
+            rid = body.get("id")
+            if rid is not None and "toggle" in body:
+                with DB_LOCK:
+                    c = db_connect()
+                    row = c.execute("SELECT enabled FROM dvr_rules WHERE id=?", (int(rid),)).fetchone()
+                    if row:
+                        c.execute("UPDATE dvr_rules SET enabled=? WHERE id=?", (0 if row["enabled"] else 1, int(rid)))
+                        c.commit()
+                    c.close()
+                self._send_json({"ok": True})
+                return
+            name = (body.get("name") or "MeTV Toons Block").strip()
+            days = (body.get("days_of_week") or "5").strip()
+            start_hhmm = (body.get("start_hhmm") or "08:00").strip()
+            duration_min = max(5, min(240, int(body.get("duration_min") or 60)))
+            trim_ads = 1 if body.get("trim_ads", True) else 0
+            with DB_LOCK:
+                c = db_connect()
+                cur = c.execute(
+                    """INSERT INTO dvr_rules (name, days_of_week, start_hhmm, duration_min, trim_ads, enabled)
+                       VALUES (?, ?, ?, ?, ?, 1)""",
+                    (name, days, start_hhmm, duration_min, trim_ads),
+                )
+                new_id = cur.lastrowid
+                c.commit()
+                c.close()
+            self._send_json({"ok": True, "id": new_id})
+            return
+
+        self._send_json({"ok": False, "error": "unknown endpoint"}, status=404)
+
+    def do_DELETE(self):
+        path = urllib.parse.urlparse(self.path).path
+        m = re.match(r"^/api/dvr/rules/(\d+)$", path)
+        if m:
+            with DB_LOCK:
+                c = db_connect()
+                c.execute("DELETE FROM dvr_rules WHERE id=?", (int(m.group(1)),))
+                c.commit()
+                c.close()
+            self._send_json({"ok": True})
+            return
+        self._send_json({"ok": False, "error": "not found"}, status=404)
+
+
+class ThreadingHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def periodic_scan_loop():
+    while True:
+        time.sleep(600)
+        try:
+            scan_vault()
+        except Exception as e:
+            print(f"[vault] periodic scan error: {e}", flush=True)
+
+
+def main():
+    init_db()
+    scan_vault()
+    threading.Thread(target=dvr_worker_loop, name="forever-toons-dvr", daemon=True).start()
+    threading.Thread(target=periodic_scan_loop, name="forever-toons-scanner", daemon=True).start()
+
+    srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+    print(f"[forever-toons] listening on :{PORT} (vault={DB_PATH})", flush=True)
+
+    def _sig(*_):
+        BROADCASTER.stop_event.set()
+        sys.exit(0)
+
+    signal.signal(signal.SIGTERM, _sig)
+    signal.signal(signal.SIGINT, _sig)
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

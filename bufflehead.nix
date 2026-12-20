@@ -39,7 +39,7 @@
   '';
   networking.nameservers = [ "192.168.12.80" "127.0.0.1" ];
   networking.enableIPv6 = true;
-  networking.firewall.allowedTCPPorts = [ 53 80 443 2283 7211 8081 8085 8086 34400 ];
+  networking.firewall.allowedTCPPorts = [ 53 80 443 2283 7211 8081 8085 8086 8097 34400 ];
   networking.firewall.allowedUDPPorts = [ 53 5353 ];
   networking.firewall.enable = true;
   security.pki.certificateFiles = [ ./certs/rock-ca.crt ];
@@ -220,6 +220,34 @@
     timerConfig = {
       OnCalendar = "03:30";
       Persistent = true;
+    };
+  };
+
+  ## FOREVER TOONS — 24/7 CLASSIC CARTOON BROADCAST, VAULT & MeTV TOONS DVR (:8097 -> https://toons.home.arpa)
+  systemd.services.forever-toons = {
+    description = "Forever Toons 24/7 Virtual Cartoon Channel, Vault & MeTV Toons DVR";
+    after = [ "network-online.target" "mnt-mybook.mount" ];
+    wants = [ "network-online.target" "mnt-mybook.mount" ];
+    wantedBy = [ "multi-user.target" ];
+    environment = {
+      LIBVA_DRIVER_NAME = "iHD";
+      TOONS_PORT = "8097";
+      TOONS_DATA_DIR = "/var/lib/forever-toons";
+      TOONS_HLS_DIR = "/run/forever-toons/hls";
+      TOONS_VAULT_DIR = "/mnt/mybook/media/Toons";
+      TOONS_FFMPEG = "${pkgs.jellyfin-ffmpeg}/bin/ffmpeg";
+      TOONS_FFPROBE = "${pkgs.jellyfin-ffmpeg}/bin/ffprobe";
+    };
+    serviceConfig = {
+      Type = "simple";
+      User = "rjpc";
+      Group = "users";
+      SupplementaryGroups = [ "video" "render" ];
+      StateDirectory = "forever-toons";
+      RuntimeDirectory = "forever-toons";
+      ExecStart = "${pkgs.python3}/bin/python3 ${./toons}/forever_toons.py";
+      Restart = "always";
+      RestartSec = 3;
     };
   };
 
@@ -729,6 +757,13 @@
         reverse_proxy 127.0.0.1:8096
       }
 
+      toons.home.arpa {
+        tls /etc/ssl/ca/wildcard.fullchain.crt /etc/ssl/ca/wildcard.key
+        reverse_proxy 127.0.0.1:8097 {
+          flush_interval -1
+        }
+      }
+
       vault.home.arpa {
         tls /etc/ssl/ca/wildcard.fullchain.crt /etc/ssl/ca/wildcard.key
         reverse_proxy 127.0.0.1:8222
@@ -936,6 +971,13 @@
               icon = "tvheadend.png";
               href = "https://tv.home.arpa";
               description = "Live ATSC Broadcast TV on nintendo (:9981)";
+            };
+          }
+          {
+            "Forever Toons (Ch 99.1)" = {
+              icon = "jellyfin.png";
+              href = "https://toons.home.arpa";
+              description = "24/7 Classic Cartoons Vault & MeTV Toons DVR";
             };
           }
           {
@@ -1446,6 +1488,7 @@
           ''"tv.home.arpa. IN A 192.168.12.122"''
           ''"watch.home.arpa. IN A 192.168.12.122"''
           ''"jellyfin.home.arpa. IN A 192.168.12.122"''
+          ''"toons.home.arpa. IN A 192.168.12.122"''
           ''"vault.home.arpa. IN A 192.168.12.122"''
           ''"peloton.home.arpa. IN A 192.168.12.91"''
           ''"yang.home.arpa. IN A 192.168.12.69"''
@@ -1471,6 +1514,7 @@
           ''"tv.home.arpa. IN AAAA 2001:470:b:68e::122"''
           ''"watch.home.arpa. IN AAAA 2001:470:b:68e::122"''
           ''"jellyfin.home.arpa. IN AAAA 2001:470:b:68e::122"''
+          ''"toons.home.arpa. IN AAAA 2001:470:b:68e::122"''
           ''"vault.home.arpa. IN AAAA 2001:470:b:68e::122"''
           ''"git.home.arpa. IN AAAA 2001:470:b:68e::122"''
           ''"sql.home.arpa. IN AAAA 2001:470:b:68e::122"''

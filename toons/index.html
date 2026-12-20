@@ -1,0 +1,534 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+<title>Forever Toons — 24/7 Classic Cartoon Broadcast</title>
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js"></script>
+<style>
+  :root {
+    --bg: #0f1016;
+    --panel: #171923;
+    --panel2: #1f2230;
+    --border: #2c3147;
+    --text: #eef0f7;
+    --muted: #98a0bc;
+    --gold: #f5b841;
+    --red: #e84a5f;
+    --teal: #38c9b4;
+    --blue: #5fa8ff;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: radial-gradient(circle at top right, #1c1933 0%, var(--bg) 55%);
+    color: var(--text);
+    min-height: 100vh;
+  }
+  header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 14px 20px;
+    border-bottom: 1px solid var(--border);
+    background: rgba(15, 16, 22, 0.85);
+    backdrop-filter: blur(8px);
+    position: sticky;
+    top: 0;
+    z-index: 20;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-weight: 800;
+    font-size: 1.15rem;
+    letter-spacing: 0.02em;
+  }
+  .badge-live {
+    background: var(--red);
+    color: #fff;
+    font-size: 0.7rem;
+    font-weight: 800;
+    padding: 3px 8px;
+    border-radius: 999px;
+    letter-spacing: 0.08em;
+    animation: pulse 2s infinite;
+  }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.55; } }
+  .stats-pill {
+    display: flex;
+    gap: 14px;
+    font-size: 0.82rem;
+    color: var(--muted);
+  }
+  .stats-pill b { color: var(--gold); }
+  main {
+    max-width: 1280px;
+    margin: 0 auto;
+    padding: 18px;
+    display: grid;
+    grid-template-columns: 1.65fr 1fr;
+    gap: 18px;
+  }
+  @media (max-width: 920px) {
+    main { grid-template-columns: 1fr; padding: 12px; }
+  }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    overflow: hidden;
+  }
+  .tv-bezel {
+    position: relative;
+    background: #000;
+    aspect-ratio: 16 / 9;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  video {
+    width: 100%;
+    height: 100%;
+    background: #000;
+    display: block;
+  }
+  .tune-overlay {
+    position: absolute;
+    inset: 0;
+    background: rgba(10, 11, 18, 0.78);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    text-align: center;
+    padding: 20px;
+  }
+  .tune-overlay.hidden { display: none; }
+  .btn {
+    border: 1px solid var(--border);
+    background: var(--panel2);
+    color: var(--text);
+    padding: 9px 14px;
+    border-radius: 9px;
+    font-weight: 600;
+    font-size: 0.88rem;
+    cursor: pointer;
+    transition: transform .08s ease, background .15s ease;
+  }
+  .btn:hover { background: #2a2f44; }
+  .btn:active { transform: scale(0.97); }
+  .btn-primary {
+    background: linear-gradient(135deg, var(--gold), #e88e25);
+    color: #12100d;
+    border: none;
+    font-weight: 800;
+  }
+  .btn-primary:hover { filter: brightness(1.07); }
+  .btn-danger { background: rgba(232, 74, 95, 0.16); border-color: rgba(232, 74, 95, 0.5); color: #ff8e9d; }
+  .btn-fav.active { background: rgba(245, 184, 65, 0.2); border-color: var(--gold); color: var(--gold); }
+  .now-bar {
+    padding: 16px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .now-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .block-tag {
+    color: var(--teal);
+    font-size: 0.75rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+  }
+  .now-title {
+    font-size: 1.35rem;
+    font-weight: 800;
+    margin: 2px 0;
+  }
+  .now-meta {
+    font-size: 0.85rem;
+    color: var(--muted);
+  }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px; }
+  .prog-track {
+    height: 6px;
+    background: var(--panel2);
+    border-radius: 999px;
+    overflow: hidden;
+  }
+  .prog-fill {
+    height: 100%;
+    background: linear-gradient(90deg, var(--teal), var(--gold));
+    width: 0%;
+    transition: width 1s linear;
+  }
+  .tabs {
+    display: flex;
+    border-bottom: 1px solid var(--border);
+    background: var(--panel2);
+  }
+  .tab {
+    flex: 1;
+    padding: 11px 10px;
+    text-align: center;
+    font-size: 0.84rem;
+    font-weight: 700;
+    color: var(--muted);
+    cursor: pointer;
+    border-bottom: 2px solid transparent;
+  }
+  .tab.active { color: var(--gold); border-bottom-color: var(--gold); background: var(--panel); }
+  .pane { padding: 14px 16px; display: none; max-height: 620px; overflow-y: auto; }
+  .pane.active { display: block; }
+  .slot-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 0;
+    border-bottom: 1px solid rgba(44, 49, 71, 0.55);
+  }
+  .slot-row:last-child { border-bottom: none; }
+  .slot-time { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 0.8rem; color: var(--gold); min-width: 68px; }
+  .slot-info { flex: 1; min-width: 0; }
+  .slot-title { font-weight: 700; font-size: 0.92rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .slot-sub { font-size: 0.78rem; color: var(--muted); }
+  .tier {
+    font-size: 0.68rem;
+    font-weight: 800;
+    padding: 2px 6px;
+    border-radius: 5px;
+    border: 1px solid var(--border);
+    color: var(--muted);
+  }
+  .tier.BLURAY { color: var(--blue); border-color: rgba(95,168,255,0.45); }
+  .tier.DVD { color: var(--teal); border-color: rgba(56,201,180,0.45); }
+  .tier.OTA { color: var(--gold); border-color: rgba(245,184,65,0.45); }
+  .dvr-box {
+    background: var(--panel2);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px;
+    margin-bottom: 14px;
+  }
+  .dvr-box h4 { margin: 0 0 8px 0; font-size: 0.9rem; color: var(--gold); }
+  .form-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+  input, select {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: 8px;
+    padding: 7px 10px;
+    font-size: 0.85rem;
+  }
+  input[type="text"] { flex: 1; min-width: 140px; }
+  .search-bar { width: 100%; margin-bottom: 10px; }
+  .tiny { font-size: 0.75rem; color: var(--muted); }
+  .links-bar {
+    padding: 10px 18px 14px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    font-size: 0.78rem;
+    color: var(--muted);
+  }
+  .links-bar a { color: var(--blue); text-decoration: none; }
+  .links-bar a:hover { text-decoration: underline; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <span class="badge-live">CH 99.1 • 24/7</span>
+    <span>FOREVER TOONS</span>
+  </div>
+  <div class="stats-pill" id="headerStats">Loading vault...</div>
+</header>
+
+<main>
+  <section class="card">
+    <div class="tv-bezel">
+      <video id="video" playsinline controls></video>
+      <div class="tune-overlay" id="tuneOverlay">
+        <div style="font-size:1.4rem;font-weight:800;">Forever Toons • Channel 99.1</div>
+        <div class="tiny" id="overlaySub">Commercial-free 24/7 classic cartoons from your homenet vault</div>
+        <button class="btn btn-primary" onclick="tuneIn()">▶ Tune In Live</button>
+      </div>
+    </div>
+    <div class="now-bar">
+      <div class="now-top">
+        <div>
+          <div class="block-tag" id="blockName">FOREVER TOONS</div>
+          <div class="now-title" id="nowTitle">Loading broadcast schedule...</div>
+          <div class="now-meta" id="nowMeta">—</div>
+        </div>
+        <div class="controls">
+          <button class="btn btn-fav" id="favBtn" onclick="toggleFavorite()">★ Favorite</button>
+          <button class="btn" onclick="skipCartoon()">⏭ Skip</button>
+          <button class="btn" onclick="rescanVault()">↻ Rescan</button>
+        </div>
+      </div>
+      <div class="prog-track"><div class="prog-fill" id="progFill"></div></div>
+      <div class="tiny" id="streamMeta">Standby • Hardware Quick Sync VAAPI ready</div>
+    </div>
+    <div class="links-bar">
+      <span>Live TV endpoints:</span>
+      <a href="/playlist.m3u" target="_blank">M3U Tuner</a>
+      <a href="/epg.xml" target="_blank">24h XMLTV EPG</a>
+      <a href="/stream.ts" target="_blank">MPEG-TS Stream</a>
+      <a href="/hls/live.m3u8" target="_blank">HLS Playlist</a>
+    </div>
+  </section>
+
+  <aside class="card">
+    <div class="tabs">
+      <div class="tab active" onclick="switchTab('guide', this)">Up Next</div>
+      <div class="tab" onclick="switchTab('dvr', this)">MeTV DVR</div>
+      <div class="tab" onclick="switchTab('vault', this)">Vault</div>
+    </div>
+
+    <div class="pane active" id="pane-guide">
+      <div id="upNextList" class="tiny">Loading schedule...</div>
+    </div>
+
+    <div class="pane" id="pane-dvr">
+      <div class="dvr-box">
+        <h4>Record MeTV Toons (OTA 44.7) Right Now</h4>
+        <div class="form-row">
+          <input type="text" id="recTitle" placeholder="Show name (e.g. Bugs Bunny & Friends)" value="MeTV Toons Capture" />
+          <select id="recDur">
+            <option value="30">30 min</option>
+            <option value="60" selected>60 min</option>
+            <option value="90">90 min</option>
+            <option value="120">120 min</option>
+          </select>
+        </div>
+        <div class="form-row" style="align-items:center;justify-content:space-between;">
+          <label class="tiny"><input type="checkbox" id="recTrim" checked /> Auto-trim commercials</label>
+          <button class="btn btn-primary" onclick="startDvr()">● Record Live</button>
+        </div>
+      </div>
+
+      <div class="dvr-box">
+        <h4>Recurring Auto-Record Rules</h4>
+        <div id="rulesList" class="tiny">Loading rules...</div>
+        <div class="form-row" style="margin-top:10px;">
+          <input type="text" id="ruleName" placeholder="Rule name" />
+          <input type="text" id="ruleTime" value="08:00" style="width:72px;" />
+          <select id="ruleDays">
+            <option value="5">Sat</option>
+            <option value="6">Sun</option>
+            <option value="5,6">Sat-Sun</option>
+            <option value="0,1,2,3,4">Mon-Fri</option>
+            <option value="0,1,2,3,4,5,6">Daily</option>
+          </select>
+          <button class="btn" onclick="addRule()">+ Add</button>
+        </div>
+      </div>
+
+      <h4 style="margin:8px 0 6px;font-size:0.85rem;color:var(--muted);">Recent DVR Jobs</h4>
+      <div id="jobsList" class="tiny">No recordings yet.</div>
+    </div>
+
+    <div class="pane" id="pane-vault">
+      <input type="text" class="search-bar" id="vaultSearch" placeholder="Filter cartoons, directors, years..." oninput="loadVault()" />
+      <div id="vaultList" class="tiny">Loading vault...</div>
+    </div>
+  </aside>
+</main>
+
+<script>
+let currentSlot = null;
+let hls = null;
+let tuned = false;
+
+function fmtTime(ts) {
+  const d = new Date(ts * 1000);
+  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+function fmtDur(sec) {
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+}
+
+function switchTab(name, el) {
+  document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+  document.querySelectorAll('.pane').forEach(p => p.classList.remove('active'));
+  el.classList.add('active');
+  document.getElementById('pane-' + name).classList.add('active');
+  if (name === 'vault') loadVault();
+}
+
+function tuneIn() {
+  tuned = true;
+  document.getElementById('tuneOverlay').classList.add('hidden');
+  const video = document.getElementById('video');
+  const url = '/hls/live.m3u8?t=' + Date.now();
+  if (hls) { hls.destroy(); hls = null; }
+  if (Hls.isSupported()) {
+    hls = new Hls({ liveSyncDurationCount: 3, liveMaxLatencyDurationCount: 6, enableWorker: true });
+    hls.loadSource(url);
+    hls.attachMedia(video);
+    hls.on(Hls.Events.MANIFEST_PARSED, () => video.play().catch(() => {}));
+    hls.on(Hls.Events.ERROR, (_, data) => {
+      if (data.fatal) setTimeout(() => { if (tuned) tuneIn(); }, 2500);
+    });
+  } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+    video.src = url;
+    video.play().catch(() => {});
+  }
+}
+
+async function refreshStatus() {
+  try {
+    const r = await fetch('/api/status');
+    const d = await r.json();
+    const st = d.stats || {};
+    const hrs = ((st.total_sec || 0) / 3600).toFixed(1);
+    const gb = ((st.total_bytes || 0) / 1e9).toFixed(1);
+    document.getElementById('headerStats').innerHTML =
+      `<span><b>${st.total || 0}</b> shorts</span>` +
+      `<span><b>${hrs}h</b> archive</span>` +
+      `<span><b>${gb} GB</b></span>`;
+
+    currentSlot = d.now_playing;
+    if (currentSlot) {
+      document.getElementById('blockName').textContent = currentSlot.block_name || 'FOREVER TOONS';
+      document.getElementById('nowTitle').textContent = currentSlot.title;
+      const meta = [currentSlot.series, currentSlot.year, currentSlot.director ? 'Dir. ' + currentSlot.director : null, fmtDur(currentSlot.duration_sec), currentSlot.source_tier].filter(Boolean);
+      document.getElementById('nowMeta').textContent = meta.join(' • ');
+      document.getElementById('overlaySub').textContent = `On Air Now: ${currentSlot.title} (${currentSlot.series})`;
+      const pct = Math.max(0, Math.min(100, ((d.now_ts - currentSlot.start_ts) / Math.max(1, currentSlot.end_ts - currentSlot.start_ts)) * 100));
+      document.getElementById('progFill').style.width = pct.toFixed(1) + '%';
+      const fb = document.getElementById('favBtn');
+      fb.classList.toggle('active', !!currentSlot.favorite);
+      fb.textContent = currentSlot.favorite ? '★ Favorited' : '☆ Favorite';
+    } else {
+      document.getElementById('nowTitle').textContent = 'Vault empty — rip or record cartoons!';
+      document.getElementById('nowMeta').textContent = 'Click Rescan after adding media';
+    }
+
+    const bc = d.broadcaster || {};
+    document.getElementById('streamMeta').textContent =
+      (bc.active ? `ON AIR (${bc.vaapi ? 'Intel VAAPI' : 'x264'} • ${bc.viewers} viewer${bc.viewers === 1 ? '' : 's'})` : 'Standby (0% CPU until tuned in)') +
+      ` • Blu-ray: ${st.bluray_count || 0} | DVD: ${st.dvd_count || 0} | OTA: ${st.ota_count || 0}`;
+
+    document.getElementById('upNextList').innerHTML = (d.up_next || []).map(s => `
+      <div class="slot-row">
+        <div class="slot-time">${fmtTime(s.start_ts)}</div>
+        <div class="slot-info">
+          <div class="slot-title">${esc(s.title)}</div>
+          <div class="slot-sub">${esc(s.series)}${s.year ? ' (' + s.year + ')' : ''} • ${fmtDur(s.duration_sec)}</div>
+        </div>
+        <span class="tier ${esc(s.source_tier)}">${esc(s.source_tier)}</span>
+      </div>
+    `).join('') || '<div class="tiny">No upcoming slots.</div>';
+
+    const dayNames = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
+    document.getElementById('rulesList').innerHTML = (d.dvr_rules || []).map(r => {
+      const days = r.days_of_week.split(',').map(x => dayNames[+x] || x).join(',');
+      return `
+        <div class="slot-row">
+          <div class="slot-info">
+            <div class="slot-title">${esc(r.name)}</div>
+            <div class="slot-sub">${esc(days)} @ ${esc(r.start_hhmm)} (${r.duration_min}m)</div>
+          </div>
+          <button class="btn ${r.enabled ? 'btn-primary' : ''}" onclick="toggleRule(${r.id})">${r.enabled ? 'ON' : 'OFF'}</button>
+          <button class="btn btn-danger" onclick="delRule(${r.id})">✕</button>
+        </div>
+      `;
+    }).join('') || '<div class="tiny">No recurring rules.</div>';
+
+    document.getElementById('jobsList').innerHTML = (d.dvr_jobs || []).map(j => `
+      <div class="slot-row">
+        <div class="slot-info">
+          <div class="slot-title">${esc(j.title)} <span class="tier">${esc(j.status.toUpperCase())}</span></div>
+          <div class="slot-sub">${fmtTime(j.created_at)} • ${Math.round(j.duration_sec/60)}m • ${esc(j.log || '')}</div>
+        </div>
+      </div>
+    `).join('') || '<div class="tiny">No DVR captures yet.</div>';
+  } catch (e) {}
+}
+
+async function loadVault() {
+  const q = document.getElementById('vaultSearch').value || '';
+  const r = await fetch('/api/vault?q=' + encodeURIComponent(q));
+  const d = await r.json();
+  document.getElementById('vaultList').innerHTML = (d.items || []).map(it => `
+    <div class="slot-row">
+      <div class="slot-info">
+        <div class="slot-title">${it.favorite ? '★ ' : ''}${esc(it.title)}</div>
+        <div class="slot-sub">${esc(it.series)}${it.year ? ' (' + it.year + ')' : ''}${it.director ? ' • ' + esc(it.director) : ''} • ${fmtDur(it.duration_sec)} • plays: ${it.play_count}</div>
+      </div>
+      <span class="tier ${esc(it.source_tier)}">${esc(it.source_tier)}</span>
+      <button class="btn" onclick="playNow(${it.id})">▶</button>
+    </div>
+  `).join('') || '<div class="tiny">No cartoons matched.</div>';
+}
+
+async function skipCartoon() {
+  await fetch('/api/skip', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' });
+  refreshStatus();
+  if (tuned) setTimeout(tuneIn, 1200);
+}
+async function toggleFavorite() {
+  if (!currentSlot) return;
+  await fetch('/api/favorite', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ cartoon_id: currentSlot.cartoon_id }) });
+  refreshStatus();
+}
+async function rescanVault() {
+  await fetch('/api/rescan', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' });
+  refreshStatus();
+  loadVault();
+}
+async function playNow(id) {
+  await fetch('/api/play-now', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ cartoon_id: id }) });
+  refreshStatus();
+  if (tuned) setTimeout(tuneIn, 1200);
+}
+async function startDvr() {
+  const title = document.getElementById('recTitle').value || 'MeTV Toons Capture';
+  const duration_min = +document.getElementById('recDur').value;
+  const trim_ads = document.getElementById('recTrim').checked;
+  await fetch('/api/dvr/record', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ title, duration_min, trim_ads }) });
+  refreshStatus();
+}
+async function toggleRule(id) {
+  await fetch('/api/dvr/rules', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ id, toggle: true }) });
+  refreshStatus();
+}
+async function addRule() {
+  const name = document.getElementById('ruleName').value.trim() || 'MeTV Toons Block';
+  const start_hhmm = document.getElementById('ruleTime').value.trim() || '08:00';
+  const days_of_week = document.getElementById('ruleDays').value;
+  await fetch('/api/dvr/rules', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ name, start_hhmm, days_of_week, duration_min: 60, trim_ads: true }) });
+  document.getElementById('ruleName').value = '';
+  refreshStatus();
+}
+async function delRule(id) {
+  await fetch('/api/dvr/rules/' + id, { method: 'DELETE' });
+  refreshStatus();
+}
+
+refreshStatus();
+setInterval(refreshStatus, 5000);
+</script>
+</body>
+</html>
