@@ -52,9 +52,9 @@ let
     case "$MODE" in
       1) MATCH="dash.home.arpa";   URL="https://dash.home.arpa" ;;
       2) MATCH="127.0.0.1:8097";   URL="http://127.0.0.1:8097" ;;
-      3) MATCH="photos.home.arpa"; URL="https://photos.home.arpa" ;;
+      3) MATCH="toons.home.arpa";  URL="https://toons.home.arpa" ;;
       4) MATCH="yang.home.arpa";   URL="https://yang.home.arpa" ;;
-      5) MATCH="status.home.arpa"; URL="https://status.home.arpa" ;;
+      5) MATCH="status.home.arpa"; URL="https://status.home.arpa/status/homenet" ;;
     esac
 
     TAB_ID=$(${pkgs.curl}/bin/curl -sf http://127.0.0.1:9222/json/list | ${pkgs.jq}/bin/jq -r --arg m "$MATCH" 'first(.[] | select(.type=="page" and (.url | contains($m))) | .id) // empty')
@@ -216,7 +216,7 @@ in
       "modules-left": [
         "custom/dash",
         "custom/tv",
-        "custom/photos",
+        "custom/toons",
         "custom/ai",
         "custom/status"
       ],
@@ -230,8 +230,8 @@ in
         "format": "TV",
         "on-click": "${launch-kiosk}/bin/launch-kiosk 2"
       },
-      "custom/photos": {
-        "format": "Photos",
+      "custom/toons": {
+        "format": "Toons",
         "on-click": "${launch-kiosk}/bin/launch-kiosk 3"
       },
       "custom/ai": {
@@ -281,11 +281,15 @@ in
       background: #111318;
       color: #e6e9ef;
     }
-    #custom-dash, #custom-tv, #custom-photos, #custom-ai, #custom-status, #custom-voldown, #wireplumber, #custom-volup, #custom-term, #custom-osk {
+    #custom-dash, #custom-tv, #custom-toons, #custom-ai, #custom-status, #custom-voldown, #wireplumber, #custom-volup, #custom-term, #custom-osk {
       padding: 4px 10px;
       margin: 3px 2px;
       background: #232834;
       color: #e6e9ef;
+    }
+    #custom-toons {
+      background: #3d2e14;
+      color: #f5b841;
     }
     #custom-osk {
       font-size: 16px;
