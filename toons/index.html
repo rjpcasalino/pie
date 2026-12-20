@@ -367,8 +367,12 @@
       <div class="dvr-box">
         <div class="filter-bar">
           <h4 style="margin:0;">Smart Auto-Record Watchers</h4>
-          <button class="btn btn-sm" onclick="refreshMetvGuide(true)">↻ Refresh EPG</button>
+          <div style="display:flex;gap:4px;">
+            <button class="btn btn-sm" onclick="checkSignal()">📶 Signal</button>
+            <button class="btn btn-sm" onclick="refreshMetvGuide(true)">↻ EPG</button>
+          </div>
         </div>
+        <div class="tiny" id="signalBanner" style="margin-bottom:6px;"></div>
         <div class="tiny" id="epgCalNote" style="margin-bottom:8px;">Loading MeTV Toons 44.7 EPG...</div>
         <div id="watchesList" class="tiny">Loading watchers...</div>
         <div class="form-row" style="margin-top:10px;margin-bottom:0;">
@@ -645,6 +649,19 @@ function renderMetvGuide() {
   window._renderedGuide = progs.slice(0, 60);
 }
 
+async function checkSignal() {
+  const el = document.getElementById('signalBanner');
+  el.textContent = 'Probing MeTV Toons 44.7 ATSC signal (5s)...';
+  try {
+    const r = await fetch('/api/dvr/signal');
+    const s = await r.json();
+    el.style.color = s.ok ? 'var(--teal)' : 'var(--red)';
+    el.textContent = `44.7 OTA Signal: ${s.summary}`;
+  } catch (e) {
+    el.style.color = 'var(--red)';
+    el.textContent = 'Signal check failed.';
+  }
+}
 async function refreshMetvGuide(force) {
   document.getElementById('epgCalNote').textContent = 'Refreshing MeTV Toons EPG & verifying live feed...';
   if (force) await fetch('/api/metv-guide/refresh', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' });

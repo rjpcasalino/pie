@@ -1325,9 +1325,124 @@ def _infer_ota_series(title: str) -> str:
     return title.strip() or "MeTV Toons"
 
 
+OTA_CORRUPT_RE = re.compile(
+    r"(corrupt|concealing|error while decoding|ac-tex damaged|invalid mb type|"
+    r"continuity check failed|packet corrupt|slice mismatch|missing picture|"
+    r"mb incr damaged|invalid cbp|invalid qscale|header damaged)",
+    re.I,
+)
+OTA_MAX_PREFLIGHT_GLITCHES = int(os.environ.get("TOONS_OTA_MAX_PREFLIGHT_GLITCHES", "3"))
+OTA_MAX_GLITCHES_PER_MIN = float(os.environ.get("TOONS_OTA_MAX_GLITCHES_PER_MIN", "2.0"))
+
+
+def probe_ota_signal(stream_url: str, sample_sec: int = 6) -> dict:
+    """
+    Pre-flight OTA ATSC signal cleanliness check: decodes sample_sec seconds
+    live from Tvheadend and counts MPEG-TS / MPEG-2 bitstream corruption errors
+    and decoded video frames (catches ATSC digital cliff / macroblocking).
+    """
+    try:
+        proc = subprocess.run(
+            [
+                FFMPEG_BIN, "-hide_banner", "-loglevel", "warning",
+                "-stats",
+                "-i", stream_url,
+                "-t", str(sample_sec),
+                "-map", "0:v:0",
+                "-an",
+                "-f", "null", "-",
+            ],
+            stderr=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            text=True,
+            timeout=sample_sec + 20,
+        )
+        stderr = proc.stderr or ""
+        # Count corruption glitches (skipping first 2 lines which can be mid-GOP join)
+        glitches = 0
+        lines = [ln.strip() for ln in stderr.splitlines() if ln.strip()]
+        for ln in lines[2:]:
+            if OTA_CORRUPT_RE.search(ln):
+                glitches += 1
+        frames = 0
+        for m in re.finditer(r"frame=\s*(\d+)", stderr):
+            frames = int(m.group(1))
+        fps = round(frames / max(1, sample_sec), 1)
+        min_frames = max(60, int(sample_sec * 18))
+        ok = (frames >= min_frames) and (glitches <= OTA_MAX_PREFLIGHT_GLITCHES)
+        grade = "CRISP" if (ok and glitches == 0) else ("CLEAN" if ok else "WEAK")
+        summary = f"{grade} ({frames} frames @ {fps} fps, {glitches} decode glitch{'es' if glitches != 1 else ''} in {sample_sec}s)"
+        return {
+            "ok": ok,
+            "grade": grade,
+            "frames": frames,
+            "fps": fps,
+            "glitches": glitches,
+            "sample_sec": sample_sec,
+            "summary": summary,
+        }
+    except Exception as e:
+        return {
+            "ok": False,
+            "grade": "OFFLINE",
+            "frames": 0,
+            "fps": 0.0,
+            "glitches": 999,
+            "sample_sec": sample_sec,
+            "summary": f"OFFLINE ({type(e).__name__}: {str(e)[:120]})",
+        }
+
+
+def audit_ota_recording(path: Path) -> dict:
+    """
+    Post-capture quality audit: fast multi-threaded video decode across the entire
+    captured file to reject recordings damaged by mid-show ATSC macroblocking/dropouts.
+    """
+    dur = probe_video(path)[0]
+    dur_min = max(1.0, dur / 60.0)
+    try:
+        proc = subprocess.run(
+            [
+                FFMPEG_BIN, "-hide_banner", "-loglevel", "warning",
+                "-threads", "4",
+                "-i", str(path),
+                "-map", "0:v:0",
+                "-an",
+                "-f", "null", "-",
+            ],
+            stderr=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            text=True,
+            timeout=600,
+        )
+        glitches = sum(1 for ln in (proc.stderr or "").splitlines() if OTA_CORRUPT_RE.search(ln))
+        gpm = round(glitches / dur_min, 2)
+        ok = (dur >= 120.0) and (gpm <= OTA_MAX_GLITCHES_PER_MIN)
+        grade = "CRISP" if (ok and glitches == 0) else ("CLEAN" if ok else "GLITCHY")
+        return {
+            "ok": ok,
+            "grade": grade,
+            "glitches": glitches,
+            "glitches_per_min": gpm,
+            "duration_sec": dur,
+            "summary": f"{grade} ({glitches} glitches / {dur_min:.1f}m = {gpm}/min)",
+        }
+    except Exception as e:
+        return {
+            "ok": True,
+            "grade": "UNAUDITED",
+            "glitches": 0,
+            "glitches_per_min": 0.0,
+            "duration_sec": dur,
+            "summary": f"audit skipped ({type(e).__name__})",
+        }
+
+
 def dvr_worker_loop():
     incoming = OTA_DIR / ".incoming"
+    rejected_dir = OTA_DIR / ".rejected"
     incoming.mkdir(parents=True, exist_ok=True)
+    rejected_dir.mkdir(parents=True, exist_ok=True)
 
     while True:
         try:
@@ -1361,13 +1476,30 @@ def dvr_worker_loop():
                     (now,),
                 ).fetchone()
                 if job:
-                    c.execute("UPDATE dvr_jobs SET status='recording', log='Capturing from MeTV Toons (44.7)...' WHERE id=?", (job["id"],))
+                    c.execute("UPDATE dvr_jobs SET status='recording', log='Checking MeTV Toons (44.7) ATSC signal...' WHERE id=?", (job["id"],))
                 c.commit()
                 c.close()
 
             if job:
                 jid = job["id"]
                 job_d = dict(job)
+                # Stage 1: Pre-flight ATSC signal check (retry once after 20s if weak)
+                sig = probe_ota_signal(job_d["stream_url"], sample_sec=6)
+                if not sig["ok"]:
+                    print(f"[dvr] job #{jid} weak pre-flight signal ({sig['summary']}); retrying in 20s...", flush=True)
+                    time.sleep(20.0)
+                    sig = probe_ota_signal(job_d["stream_url"], sample_sec=6)
+                if not sig["ok"]:
+                    msg = f"Skipped: weak OTA signal — {sig['summary']}"
+                    with DB_LOCK:
+                        c = db_connect()
+                        c.execute("UPDATE dvr_jobs SET status='skipped_weak', log=? WHERE id=?", (msg, jid))
+                        c.commit()
+                        c.close()
+                    print(f"[dvr] job #{jid} {msg}", flush=True)
+                    continue
+
+                now = time.time()
                 # Clamp duration so back-to-back recordings finish cleanly on schedule
                 target_end = float(job_d["start_ts"]) + float(job_d["duration_sec"])
                 capture_sec = int(max(60, min(float(job_d["duration_sec"]), target_end - now)))
@@ -1378,7 +1510,15 @@ def dvr_worker_loop():
                 raw_ts = incoming / f"{fname_base}.ts"
                 final_mkv = OTA_DIR / f"{fname_base}.mkv"
                 try:
-                    print(f"[dvr] recording job #{jid}: {fname_base} ({capture_sec}s)", flush=True)
+                    with DB_LOCK:
+                        c = db_connect()
+                        c.execute(
+                            "UPDATE dvr_jobs SET status='recording', log=? WHERE id=?",
+                            (f"Signal {sig['summary']} — capturing...", jid),
+                        )
+                        c.commit()
+                        c.close()
+                    print(f"[dvr] recording job #{jid}: {fname_base} ({capture_sec}s, {sig['summary']})", flush=True)
                     subprocess.run(
                         [
                             FFMPEG_BIN, "-y", "-v", "error",
@@ -1395,9 +1535,26 @@ def dvr_worker_loop():
 
                     with DB_LOCK:
                         c = db_connect()
-                        c.execute("UPDATE dvr_jobs SET status='processing', log='Trimming commercials & remuxing...' WHERE id=?", (jid,))
+                        c.execute("UPDATE dvr_jobs SET status='processing', log='Auditing signal quality & trimming commercials...' WHERE id=?", (jid,))
                         c.commit()
                         c.close()
+
+                    # Stage 2: Post-capture crispness audit before vault ingest
+                    audit = audit_ota_recording(raw_ts)
+                    if not audit["ok"]:
+                        rej_path = rejected_dir / raw_ts.name
+                        try:
+                            shutil.move(str(raw_ts), str(rej_path))
+                        except OSError:
+                            raw_ts.unlink(missing_ok=True)
+                        msg = f"Rejected (weak OTA signal): {audit['summary']}"
+                        with DB_LOCK:
+                            c = db_connect()
+                            c.execute("UPDATE dvr_jobs SET status='rejected_weak', log=? WHERE id=?", (msg, jid))
+                            c.commit()
+                            c.close()
+                        print(f"[dvr] job #{jid} {msg}", flush=True)
+                        continue
 
                     if job_d["trim_ads"]:
                         note = trim_commercials(raw_ts, final_mkv)
@@ -1408,6 +1565,7 @@ def dvr_worker_loop():
                             timeout=300,
                         )
                         note = "remuxed intact (ad-trim disabled)"
+                    note = f"{audit['summary']} • {note}"
 
                     try:
                         raw_ts.unlink()
@@ -1715,6 +1873,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         if path == "/api/dvr/watches":
             self._send_json({"watches": get_annotated_metv_guide(72)["watches"]})
+            return
+
+        if path == "/api/dvr/signal":
+            self._send_json(probe_ota_signal(METV_STREAM_URL, sample_sec=5))
             return
 
         if path == "/api/vault":
