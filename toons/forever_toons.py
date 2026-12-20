@@ -581,9 +581,12 @@ class LinearBroadcaster:
             cmd += [
                 "-vf", vf,
                 "-c:v", "h264_vaapi",
-                "-b:v", "3500k",
-                "-maxrate", "4500k",
-                "-bufsize", "7000k",
+                "-profile:v", "main",
+                "-level:v", "4.0",
+                "-rc_mode", "VBR",
+                "-b:v", "2500k",
+                "-maxrate", "3500k",
+                "-bufsize", "5000k",
                 "-g", "60",
                 "-keyint_min", "60",
             ]
@@ -597,11 +600,13 @@ class LinearBroadcaster:
             cmd += [
                 "-vf", vf,
                 "-c:v", "libx264",
+                "-profile:v", "main",
+                "-level:v", "4.0",
                 "-preset", "veryfast",
                 "-tune", "zerolatency",
-                "-b:v", "3000k",
-                "-maxrate", "4000k",
-                "-bufsize", "6000k",
+                "-b:v", "2500k",
+                "-maxrate", "3500k",
+                "-bufsize", "5000k",
                 "-g", "60",
                 "-keyint_min", "60",
                 "-sc_threshold", "0",
@@ -613,11 +618,12 @@ class LinearBroadcaster:
             "-ac", "2",
             "-b:a", "128k",
             "-af", "aresample=async=1",
+            "-flush_packets", "1",
             "-output_ts_offset", f"{ts_offset:.3f}",
             "-f", "tee",
             "-map", "0:v:0",
             "-map", "0:a:0?",
-            f"[f=hls:hls_time=2:hls_list_size=8:hls_flags=delete_segments+append_list+discont_start+independent_segments:hls_segment_filename={hls_seg}]{hls_m3u8}|[f=mpegts]pipe:1",
+            f"[f=hls:hls_time=2:hls_list_size=8:hls_flags=delete_segments+append_list+discont_start+independent_segments+temp_file:hls_segment_filename={hls_seg}]{hls_m3u8}|[f=mpegts]pipe:1",
         ]
         return cmd
 
@@ -670,6 +676,21 @@ class LinearBroadcaster:
                 with self.lock:
                     self.proc = proc
 
+                # Drain stderr asynchronously so ffmpeg NEVER deadlocks on a full 64KB stderr pipe!
+                last_err = []
+                def _drain_stderr(pipe, out_list):
+                    try:
+                        for raw_ln in pipe:
+                            txt = raw_ln.decode("utf-8", "ignore").strip()
+                            if txt:
+                                out_list.append(txt)
+                                if len(out_list) > 20:
+                                    del out_list[:-20]
+                    except Exception:
+                        pass
+                err_thr = threading.Thread(target=_drain_stderr, args=(proc.stderr, last_err), daemon=True)
+                err_thr.start()
+
                 bytes_sent = 0
                 try:
                     while True:
@@ -685,7 +706,6 @@ class LinearBroadcaster:
                                 try:
                                     q.put_nowait(chunk)
                                 except queue.Full:
-                                    # Drop oldest packet for slow client
                                     try:
                                         q.get_nowait()
                                         q.put_nowait(chunk)
@@ -697,16 +717,17 @@ class LinearBroadcaster:
                             proc.terminate()
                             break
                 finally:
-                    err_txt = ""
                     try:
-                        err_txt = proc.stderr.read().decode("utf-8", "ignore").strip()
-                    except Exception:
-                        pass
-                    proc.wait(timeout=5)
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=3)
+                    err_thr.join(timeout=1.0)
                     with self.lock:
                         self.proc = None
 
                 elapsed = max(0.5, time.monotonic() - started_at)
+                err_txt = "\n".join(last_err)
                 if bytes_sent == 0 and self.use_vaapi and not self.skip_event.is_set():
                     print(f"[broadcaster] VAAPI failed ({err_txt[:200]}), falling back to software x264", flush=True)
                     self.use_vaapi = False
@@ -714,7 +735,7 @@ class LinearBroadcaster:
 
                 self.ts_offset += elapsed
                 if err_txt and not self.skip_event.is_set():
-                    print(f"[broadcaster] ffmpeg note: {err_txt.splitlines()[-1][:180]}", flush=True)
+                    print(f"[broadcaster] ffmpeg note: {last_err[-1][:180]}", flush=True)
         finally:
             with self.lock:
                 self.running = False
@@ -1019,6 +1040,27 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return {}
         return json.loads(self.rfile.read(n).decode("utf-8"))
 
+    def do_HEAD(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        ctype = "application/octet-stream"
+        if path in ("/", "/index.html"):
+            ctype = "text/html; charset=utf-8"
+        elif path == "/hls.min.js":
+            ctype = "application/javascript; charset=utf-8"
+        elif path.endswith(".m3u8"):
+            ctype = "application/vnd.apple.mpegurl"
+        elif path.endswith(".ts"):
+            ctype = "video/mp2t"
+        elif path.endswith(".m3u"):
+            ctype = "audio/x-mpegurl; charset=utf-8"
+        elif path.endswith(".xml"):
+            ctype = "application/xml; charset=utf-8"
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
@@ -1026,6 +1068,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path in ("/", "/index.html"):
             html_file = STATIC_DIR / "index.html"
             self._send_bytes(html_file.read_bytes(), "text/html; charset=utf-8")
+            return
+
+        if path == "/hls.min.js":
+            js_file = STATIC_DIR / "hls.min.js"
+            self._send_bytes(js_file.read_bytes(), "application/javascript; charset=utf-8", cache="public, max-age=86400")
             return
 
         if path == "/playlist.m3u":
