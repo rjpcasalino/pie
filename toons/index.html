@@ -161,6 +161,51 @@
     font-size: 0.85rem;
     color: var(--muted);
   }
+  .ep-badge {
+    display: inline-block;
+    background: rgba(95, 168, 255, 0.16);
+    border: 1px solid rgba(95, 168, 255, 0.45);
+    color: var(--blue);
+    font-family: ui-monospace, SFMono-Regular, monospace;
+    font-size: 0.74rem;
+    font-weight: 800;
+    padding: 2px 7px;
+    border-radius: 6px;
+    margin-right: 6px;
+    vertical-align: middle;
+  }
+  .synopsis {
+    font-size: 0.87rem;
+    line-height: 1.45;
+    color: #cfd5ea;
+    background: rgba(31, 34, 48, 0.65);
+    border-left: 3px solid var(--gold);
+    padding: 8px 12px;
+    border-radius: 0 8px 8px 0;
+  }
+  .synopsis:empty { display: none; }
+  .tech-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    font-family: ui-monospace, SFMono-Regular, monospace;
+    font-size: 0.73rem;
+  }
+  .pill {
+    background: var(--panel2);
+    border: 1px solid var(--border);
+    color: var(--muted);
+    padding: 3px 8px;
+    border-radius: 999px;
+  }
+  .pill b { color: var(--text); }
+  .prog-head {
+    display: flex;
+    justify-content: space-between;
+    font-family: ui-monospace, SFMono-Regular, monospace;
+    font-size: 0.75rem;
+    color: var(--muted);
+  }
   .controls { display: flex; flex-wrap: wrap; gap: 8px; }
   .prog-track {
     height: 6px;
@@ -281,7 +326,13 @@
           <button class="btn" onclick="rescanVault()">↻ Rescan</button>
         </div>
       </div>
+      <div class="synopsis" id="nowSynopsis"></div>
+      <div class="prog-head">
+        <span id="progElapsed">0:00 / 0:00</span>
+        <span id="progRemain">—</span>
+      </div>
       <div class="prog-track"><div class="prog-fill" id="progFill"></div></div>
+      <div class="tech-pills" id="techPills"></div>
       <div class="tiny" id="streamMeta">Standby • Hardware Quick Sync VAAPI ready</div>
     </div>
     <div class="links-bar">
@@ -410,36 +461,67 @@ async function refreshStatus() {
 
     currentSlot = d.now_playing;
     if (currentSlot) {
+      const epCode = (currentSlot.season && currentSlot.episode)
+        ? `S${String(currentSlot.season).padStart(2,'0')}E${String(currentSlot.episode).padStart(2,'0')}`
+        : '';
       document.getElementById('blockName').textContent = currentSlot.block_name || 'FOREVER TOONS';
-      document.getElementById('nowTitle').textContent = currentSlot.title;
-      const meta = [currentSlot.series, currentSlot.year, currentSlot.director ? 'Dir. ' + currentSlot.director : null, fmtDur(currentSlot.duration_sec), currentSlot.source_tier].filter(Boolean);
+      document.getElementById('nowTitle').innerHTML =
+        (epCode ? `<span class="ep-badge">${esc(epCode)}</span>` : '') + esc(currentSlot.title);
+      const aired = currentSlot.air_date || (currentSlot.year ? String(currentSlot.year) : null);
+      const meta = [
+        currentSlot.series,
+        aired ? 'Aired ' + aired : null,
+        currentSlot.director ? 'Dir. ' + currentSlot.director : null,
+      ].filter(Boolean);
       document.getElementById('nowMeta').textContent = meta.join(' • ');
-      document.getElementById('overlaySub').textContent = `On Air Now: ${currentSlot.title} (${currentSlot.series})`;
-      const pct = Math.max(0, Math.min(100, ((d.now_ts - currentSlot.start_ts) / Math.max(1, currentSlot.end_ts - currentSlot.start_ts)) * 100));
+      document.getElementById('nowSynopsis').textContent = currentSlot.synopsis || '';
+      document.getElementById('overlaySub').textContent = `On Air Now: ${epCode ? epCode + ' ' : ''}${currentSlot.title} (${currentSlot.series})`;
+
+      const elapsed = Math.max(0, d.now_ts - currentSlot.start_ts);
+      const total = Math.max(1, currentSlot.end_ts - currentSlot.start_ts);
+      const remain = Math.max(0, total - elapsed);
+      const pct = Math.max(0, Math.min(100, (elapsed / total) * 100));
+      document.getElementById('progElapsed').textContent = `${fmtDur(elapsed)} / ${fmtDur(total)}`;
+      document.getElementById('progRemain').textContent = `${fmtDur(remain)} left • ends ${fmtTime(currentSlot.end_ts)}`;
       document.getElementById('progFill').style.width = pct.toFixed(1) + '%';
+
+      const chMap = {1: '1.0 Mono', 2: '2.0 Stereo', 6: '5.1 Surround'};
+      const pills = [];
+      if (currentSlot.source_tier) pills.push(`<span class="pill">Source <b>${esc(currentSlot.source_tier)}</b></span>`);
+      if (currentSlot.width && currentSlot.height) pills.push(`<span class="pill">Video <b>${currentSlot.width}×${currentSlot.height} ${esc(currentSlot.video_codec || '')}</b></span>`);
+      if (currentSlot.audio_codec) pills.push(`<span class="pill">Audio <b>${esc(currentSlot.audio_codec)} ${chMap[currentSlot.audio_channels] || (currentSlot.audio_channels ? currentSlot.audio_channels + 'ch' : '')}</b></span>`);
+      if (currentSlot.bitrate_kbps) pills.push(`<span class="pill">Bitrate <b>${(currentSlot.bitrate_kbps/1000).toFixed(1)} Mbps</b></span>`);
+      if (currentSlot.size_bytes) pills.push(`<span class="pill">Size <b>${(currentSlot.size_bytes/1e6).toFixed(0)} MB</b></span>`);
+      pills.push(`<span class="pill">Plays <b>#${currentSlot.play_count || 0}</b></span>`);
+      document.getElementById('techPills').innerHTML = pills.join('');
+
       const fb = document.getElementById('favBtn');
       fb.classList.toggle('active', !!currentSlot.favorite);
       fb.textContent = currentSlot.favorite ? '★ Favorited' : '☆ Favorite';
     } else {
       document.getElementById('nowTitle').textContent = 'Vault empty — rip or record cartoons!';
       document.getElementById('nowMeta').textContent = 'Click Rescan after adding media';
+      document.getElementById('nowSynopsis').textContent = '';
+      document.getElementById('techPills').innerHTML = '';
     }
 
     const bc = d.broadcaster || {};
     document.getElementById('streamMeta').textContent =
-      (bc.active ? `ON AIR (${bc.vaapi ? 'Intel VAAPI' : 'x264'} • ${bc.viewers} viewer${bc.viewers === 1 ? '' : 's'})` : 'Standby (0% CPU until tuned in)') +
+      (bc.active ? `ON AIR (${bc.vaapi ? 'Intel VAAPI 720p30' : 'x264 720p30'} • ${bc.viewers} viewer${bc.viewers === 1 ? '' : 's'})` : 'Standby (0% CPU until tuned in)') +
       ` • Blu-ray: ${st.bluray_count || 0} | DVD: ${st.dvd_count || 0} | OTA: ${st.ota_count || 0}`;
 
-    document.getElementById('upNextList').innerHTML = (d.up_next || []).map(s => `
-      <div class="slot-row">
+    document.getElementById('upNextList').innerHTML = (d.up_next || []).map(s => {
+      const ep = (s.season && s.episode) ? `S${String(s.season).padStart(2,'0')}E${String(s.episode).padStart(2,'0')} • ` : '';
+      return `
+      <div class="slot-row" title="${esc(s.synopsis || '')}">
         <div class="slot-time">${fmtTime(s.start_ts)}</div>
         <div class="slot-info">
           <div class="slot-title">${esc(s.title)}</div>
-          <div class="slot-sub">${esc(s.series)}${s.year ? ' (' + s.year + ')' : ''} • ${fmtDur(s.duration_sec)}</div>
+          <div class="slot-sub">${ep}${esc(s.series)}${s.air_date ? ' (' + esc(s.air_date) + ')' : (s.year ? ' (' + s.year + ')' : '')} • ${fmtDur(s.duration_sec)}</div>
         </div>
         <span class="tier ${esc(s.source_tier)}">${esc(s.source_tier)}</span>
-      </div>
-    `).join('') || '<div class="tiny">No upcoming slots.</div>';
+      </div>`;
+    }).join('') || '<div class="tiny">No upcoming slots.</div>';
 
     const dayNames = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
     document.getElementById('rulesList').innerHTML = (d.dvr_rules || []).map(r => {
@@ -471,16 +553,18 @@ async function loadVault() {
   const q = document.getElementById('vaultSearch').value || '';
   const r = await fetch('/api/vault?q=' + encodeURIComponent(q));
   const d = await r.json();
-  document.getElementById('vaultList').innerHTML = (d.items || []).map(it => `
-    <div class="slot-row">
+  document.getElementById('vaultList').innerHTML = (d.items || []).map(it => {
+    const ep = (it.season && it.episode) ? `S${String(it.season).padStart(2,'0')}E${String(it.episode).padStart(2,'0')} • ` : '';
+    return `
+    <div class="slot-row" title="${esc(it.synopsis || '')}">
       <div class="slot-info">
         <div class="slot-title">${it.favorite ? '★ ' : ''}${esc(it.title)}</div>
-        <div class="slot-sub">${esc(it.series)}${it.year ? ' (' + it.year + ')' : ''}${it.director ? ' • ' + esc(it.director) : ''} • ${fmtDur(it.duration_sec)} • plays: ${it.play_count}</div>
+        <div class="slot-sub">${ep}${esc(it.series)}${it.air_date ? ' (' + esc(it.air_date) + ')' : (it.year ? ' (' + it.year + ')' : '')}${it.director ? ' • ' + esc(it.director) : ''} • ${fmtDur(it.duration_sec)} • plays: ${it.play_count}</div>
       </div>
       <span class="tier ${esc(it.source_tier)}">${esc(it.source_tier)}</span>
       <button class="btn" onclick="playNow(${it.id})">▶</button>
-    </div>
-  `).join('') || '<div class="tiny">No cartoons matched.</div>';
+    </div>`;
+  }).join('') || '<div class="tiny">No cartoons matched.</div>';
 }
 
 async function skipCartoon() {

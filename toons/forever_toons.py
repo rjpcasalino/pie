@@ -79,11 +79,19 @@ def init_db():
                 canonical_key TEXT NOT NULL,
                 title TEXT NOT NULL,
                 series TEXT NOT NULL DEFAULT 'Classic Toons',
+                season INTEGER,
+                episode INTEGER,
                 year INTEGER,
+                air_date TEXT DEFAULT '',
                 director TEXT DEFAULT '',
+                synopsis TEXT DEFAULT '',
                 duration_sec REAL NOT NULL,
                 width INTEGER DEFAULT 0,
                 height INTEGER DEFAULT 0,
+                video_codec TEXT DEFAULT '',
+                audio_codec TEXT DEFAULT '',
+                audio_channels INTEGER DEFAULT 0,
+                bitrate_kbps INTEGER DEFAULT 0,
                 size_bytes INTEGER DEFAULT 0,
                 mtime REAL DEFAULT 0,
                 source_tier TEXT NOT NULL DEFAULT 'DVD',
@@ -135,6 +143,21 @@ def init_db():
             );
             """
         )
+        # Migrate existing vault.db smoothly if upgraded from v1
+        existing_cols = {r[1] for r in c.execute("PRAGMA table_info(cartoons)").fetchall()}
+        for col, cdef in [
+            ("season", "INTEGER"),
+            ("episode", "INTEGER"),
+            ("air_date", "TEXT DEFAULT ''"),
+            ("synopsis", "TEXT DEFAULT ''"),
+            ("video_codec", "TEXT DEFAULT ''"),
+            ("audio_codec", "TEXT DEFAULT ''"),
+            ("audio_channels", "INTEGER DEFAULT 0"),
+            ("bitrate_kbps", "INTEGER DEFAULT 0"),
+        ]:
+            if col not in existing_cols:
+                c.execute(f"ALTER TABLE cartoons ADD COLUMN {col} {cdef}")
+
         # Seed one disabled example rule if rules table is empty
         cnt = c.execute("SELECT COUNT(*) FROM dvr_rules").fetchone()[0]
         if cnt == 0:
@@ -163,8 +186,12 @@ def parse_cartoon_metadata(path: Path):
     parts = [p for p in path.parts]
     stem = path.stem
     series = "Classic Toons"
+    season = None
+    episode = None
     year = None
+    air_date = ""
     director = ""
+    synopsis = ""
     tier = "DVD"
 
     path_upper = str(path).upper()
@@ -186,31 +213,72 @@ def parse_cartoon_metadata(path: Path):
         elif "tom and jerry" in pl or "tom & jerry" in pl:
             series = "Tom & Jerry"
 
-    # Pattern: "Looney Tunes - 1946 - The Big Snooze (Bob Clampett)"
-    m = re.match(r"^(?:Looney Tunes\s*-\s*)?(?:S(\d{4})E\d+\s*-\s*|(\d{4})\s*-\s*)(.+)$", stem, re.I)
-    if m:
-        year = int(m.group(1) or m.group(2))
-        rest = m.group(3).strip()
+    # Pattern 1: "<Show> - S01E18 - <Title>"
+    ms = re.match(r"^(.+?)\s*-\s*S(\d{1,4})E(\d{1,3})\s*-\s*(.+)$", stem, re.I)
+    if ms:
+        if series == "Classic Toons":
+            series = ms.group(1).strip()
+        s_num = int(ms.group(2))
+        episode = int(ms.group(3))
+        if s_num >= 1900:
+            year = s_num
+        else:
+            season = s_num
+        rest = ms.group(4).strip()
         dm = re.search(r"\(([^()]+)\)$", rest)
         if dm and not dm.group(1).isdigit():
             director = dm.group(1).strip()
             rest = rest[: dm.start()].strip()
         title = rest
     else:
-        ym = re.search(r"\((\d{4})\)", stem)
-        if ym:
-            year = int(ym.group(1))
-        title = re.sub(r"\s*\(\d{4}\)\s*", " ", stem).strip()
-        # Clean raw MakeMKV disc track names like C1_t00
-        if re.match(r"^[A-Z]\d+_t\d+$", title):
-            parent = path.parent.name
-            title = f"{series} ({parent} • {title})"
+        # Pattern 2: "Looney Tunes - 1946 - The Big Snooze (Bob Clampett)"
+        m = re.match(r"^(?:Looney Tunes\s*-\s*)?(\d{4})\s*-\s*(.+)$", stem, re.I)
+        if m:
+            year = int(m.group(1))
+            rest = m.group(2).strip()
+            dm = re.search(r"\(([^()]+)\)$", rest)
+            if dm and not dm.group(1).isdigit():
+                director = dm.group(1).strip()
+                rest = rest[: dm.start()].strip()
+            title = rest
+        else:
+            ym = re.search(r"\((\d{4})\)", stem)
+            if ym:
+                year = int(ym.group(1))
+            title = re.sub(r"\s*\(\d{4})\s*", " ", stem).strip()
+            if re.match(r"^[A-Z]\d+_t\d+$", title):
+                parent = path.parent.name
+                title = f"{series} ({parent} • {title})"
+
+    # Override/enrich from optional JSON sidecar (<stem>.meta.json) if present
+    sidecar = path.with_suffix(".meta.json")
+    if sidecar.exists():
+        try:
+            sc = json.loads(sidecar.read_text(encoding="utf-8"))
+            title = sc.get("title") or title
+            series = sc.get("series") or series
+            if sc.get("season") is not None:
+                season = int(sc["season"])
+            if sc.get("episode") is not None:
+                episode = int(sc["episode"])
+            if sc.get("year") is not None:
+                year = int(sc["year"])
+            air_date = sc.get("air_date") or air_date
+            director = sc.get("director") or director
+            synopsis = sc.get("synopsis") or synopsis
+            tier = sc.get("source_tier") or tier
+        except Exception:
+            pass
 
     return {
         "title": title or stem,
         "series": series,
+        "season": season,
+        "episode": episode,
         "year": year,
+        "air_date": air_date,
         "director": director,
+        "synopsis": synopsis,
         "source_tier": tier,
         "canonical_key": canonicalize(series, title or stem),
     }
@@ -223,10 +291,8 @@ def probe_video(path: Path):
                 FFPROBE_BIN,
                 "-v",
                 "error",
-                "-select_streams",
-                "v:0",
                 "-show_entries",
-                "format=duration:stream=width,height",
+                "format=duration,bit_rate:stream=codec_type,codec_name,width,height,channels",
                 "-of",
                 "json",
                 str(path),
@@ -235,13 +301,21 @@ def probe_video(path: Path):
             timeout=15,
         )
         data = json.loads(out)
-        dur = float(data.get("format", {}).get("duration") or 0.0)
-        streams = data.get("streams") or [{}]
-        w = int(streams[0].get("width") or 0)
-        h = int(streams[0].get("height") or 0)
-        return dur, w, h
+        fmt = data.get("format", {})
+        dur = float(fmt.get("duration") or 0.0)
+        br = int(int(fmt.get("bit_rate") or 0) / 1000)
+        w, h, vcodec, acodec, ach = 0, 0, "", "", 0
+        for st in data.get("streams") or []:
+            if st.get("codec_type") == "video" and not vcodec:
+                vcodec = (st.get("codec_name") or "").upper()
+                w = int(st.get("width") or 0)
+                h = int(st.get("height") or 0)
+            elif st.get("codec_type") == "audio" and not acodec:
+                acodec = (st.get("codec_name") or "").upper()
+                ach = int(st.get("channels") or 0)
+        return dur, w, h, vcodec, acodec, ach, br
     except Exception:
-        return 0.0, 0, 0
+        return 0.0, 0, 0, "", "", 0, 0
 
 
 def scan_vault():
@@ -253,8 +327,8 @@ def scan_vault():
     with DB_LOCK:
         c = db_connect()
         existing = {
-            row["path"]: (row["id"], row["mtime"], row["size_bytes"])
-            for row in c.execute("SELECT id, path, mtime, size_bytes FROM cartoons").fetchall()
+            row["path"]: (row["id"], row["mtime"], row["size_bytes"], row["video_codec"], row["synopsis"])
+            for row in c.execute("SELECT id, path, mtime, size_bytes, video_codec, synopsis FROM cartoons").fetchall()
         }
         c.close()
 
@@ -263,7 +337,6 @@ def scan_vault():
         if not base.exists():
             continue
         for root, dirs, files in os.walk(base):
-            # Skip hidden/incoming/featurettes folders
             dirs[:] = [
                 d
                 for d in sorted(dirs)
@@ -283,62 +356,50 @@ def scan_vault():
                     continue
                 sp = str(p)
                 found_paths.add(sp)
+                sidecar = p.with_suffix(".meta.json")
+                eff_mtime = max(st.st_mtime, sidecar.stat().st_mtime if sidecar.exists() else 0.0)
                 prev = existing.get(sp)
-                if prev and abs(prev[1] - st.st_mtime) < 1.0 and prev[2] == st.st_size:
+                if prev and abs(prev[1] - eff_mtime) < 1.0 and prev[2] == st.st_size and prev[3]:
                     continue
-                dur, w, h = probe_video(p)
+                dur, w, h, vcodec, acodec, ach, br = probe_video(p)
                 if dur < 60.0:
                     continue
                 meta = parse_cartoon_metadata(p)
                 if h >= 1000 and meta["source_tier"] == "DVD":
                     meta["source_tier"] = "BLURAY"
-                to_upsert.append((sp, meta, dur, w, h, st.st_size, st.st_mtime))
+                to_upsert.append((sp, meta, dur, w, h, vcodec, acodec, ach, br, st.st_size, eff_mtime))
 
     with DB_LOCK:
         c = db_connect()
-        for sp, meta, dur, w, h, sz, mt in to_upsert:
+        for sp, meta, dur, w, h, vcodec, acodec, ach, br, sz, mt in to_upsert:
             if sp in existing:
                 c.execute(
                     """UPDATE cartoons
-                       SET canonical_key=?, title=?, series=?, year=?, director=?,
-                           duration_sec=?, width=?, height=?, size_bytes=?, mtime=?, source_tier=?
+                       SET canonical_key=?, title=?, series=?, season=?, episode=?, year=?,
+                           air_date=?, director=?, synopsis=?, duration_sec=?, width=?, height=?,
+                           video_codec=?, audio_codec=?, audio_channels=?, bitrate_kbps=?,
+                           size_bytes=?, mtime=?, source_tier=?
                        WHERE path=?""",
                     (
-                        meta["canonical_key"],
-                        meta["title"],
-                        meta["series"],
-                        meta["year"],
-                        meta["director"],
-                        dur,
-                        w,
-                        h,
-                        sz,
-                        mt,
-                        meta["source_tier"],
-                        sp,
+                        meta["canonical_key"], meta["title"], meta["series"], meta["season"],
+                        meta["episode"], meta["year"], meta["air_date"], meta["director"],
+                        meta["synopsis"], dur, w, h, vcodec, acodec, ach, br, sz, mt,
+                        meta["source_tier"], sp,
                     ),
                 )
                 updated += 1
             else:
                 c.execute(
                     """INSERT INTO cartoons
-                       (path, canonical_key, title, series, year, director, duration_sec,
-                        width, height, size_bytes, mtime, source_tier, added_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                       (path, canonical_key, title, series, season, episode, year, air_date,
+                        director, synopsis, duration_sec, width, height, video_codec, audio_codec,
+                        audio_channels, bitrate_kbps, size_bytes, mtime, source_tier, added_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
-                        sp,
-                        meta["canonical_key"],
-                        meta["title"],
-                        meta["series"],
-                        meta["year"],
-                        meta["director"],
-                        dur,
-                        w,
-                        h,
-                        sz,
-                        mt,
-                        meta["source_tier"],
-                        now,
+                        sp, meta["canonical_key"], meta["title"], meta["series"], meta["season"],
+                        meta["episode"], meta["year"], meta["air_date"], meta["director"],
+                        meta["synopsis"], dur, w, h, vcodec, acodec, ach, br, sz, mt,
+                        meta["source_tier"], now,
                     ),
                 )
                 added += 1
@@ -459,8 +520,10 @@ def get_current_slot(now=None):
         c = db_connect()
         row = c.execute(
             """SELECT s.id AS slot_id, s.start_ts, s.end_ts, s.block_name,
-                      k.id AS cartoon_id, k.path, k.title, k.series, k.year, k.director,
-                      k.duration_sec, k.source_tier, k.favorite, k.play_count, k.width, k.height
+                      k.id AS cartoon_id, k.path, k.title, k.series, k.season, k.episode,
+                      k.year, k.air_date, k.director, k.synopsis, k.duration_sec,
+                      k.source_tier, k.favorite, k.play_count, k.width, k.height,
+                      k.video_codec, k.audio_codec, k.audio_channels, k.bitrate_kbps, k.size_bytes
                FROM schedule s
                JOIN cartoons k ON k.id = s.cartoon_id
                WHERE s.start_ts <= ? AND s.end_ts > ?
@@ -753,7 +816,7 @@ def trim_commercials(src_path: Path, dst_path: Path):
     Only cuts clusters of black-frame transitions lasting 60s-270s (classic TV ad pods).
     Always falls back cleanly to lossless remux if uncertain, never losing show content.
     """
-    dur, _, _ = probe_video(src_path)
+    dur = probe_video(src_path)[0]
     if dur < 180.0:
         shutil.copy2(src_path, dst_path)
         return "too short to trim; kept intact"
@@ -969,7 +1032,8 @@ def build_epg_xml() -> bytes:
     with DB_LOCK:
         c = db_connect()
         rows = c.execute(
-            """SELECT s.start_ts, s.end_ts, s.block_name, k.title, k.series, k.year, k.director, k.source_tier
+            """SELECT s.start_ts, s.end_ts, s.block_name, k.title, k.series, k.season, k.episode,
+                      k.year, k.air_date, k.director, k.synopsis, k.source_tier
                FROM schedule s
                JOIN cartoons k ON k.id = s.cartoon_id
                WHERE s.end_ts >= ?
@@ -990,22 +1054,30 @@ def build_epg_xml() -> bytes:
         "  </channel>",
     ]
     for r in rows:
+        ep_code = f"S{r['season']:02d}E{r['episode']:02d}" if r["season"] and r["episode"] else ""
         title = html.escape(r["title"])
         series = html.escape(r["series"])
         bits = [series]
-        if r["year"]:
+        if ep_code:
+            bits.append(ep_code)
+        if r["air_date"]:
+            bits.append(r["air_date"])
+        elif r["year"]:
             bits.append(str(r["year"]))
         if r["director"]:
             bits.append(f"Dir. {r['director']}")
         bits.append(f"[{r['source_tier']}]")
-        bits.append(r["block_name"])
-        desc = html.escape(" • ".join(bits))
+        desc = " • ".join(bits)
+        if r["synopsis"]:
+            desc = f"{r['synopsis']} ({desc})"
         lines.append(
             f'  <programme start="{fmt(r["start_ts"])}" stop="{fmt(r["end_ts"])}" channel="forever-toons.home.arpa">'
         )
-        lines.append(f"    <title lang=\"en\">{title}</title>")
-        lines.append(f"    <sub-title lang=\"en\">{series}</sub-title>")
-        lines.append(f"    <desc lang=\"en\">{desc}</desc>")
+        lines.append(f'    <title lang="en">{title}</title>')
+        lines.append(f'    <sub-title lang="en">{series}{(" • " + ep_code) if ep_code else ""}</sub-title>')
+        if ep_code:
+            lines.append(f'    <episode-num system="onscreen">{ep_code}</episode-num>')
+        lines.append(f'    <desc lang="en">{html.escape(desc)}</desc>')
         lines.append('    <category lang="en">Animation</category>')
         lines.append("  </programme>")
     lines.append("</tv>")
@@ -1142,8 +1214,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     dict(r)
                     for r in c.execute(
                         """SELECT s.id AS slot_id, s.start_ts, s.end_ts, s.block_name,
-                                  k.id AS cartoon_id, k.title, k.series, k.year, k.director,
-                                  k.duration_sec, k.source_tier, k.favorite
+                                  k.id AS cartoon_id, k.title, k.series, k.season, k.episode,
+                                  k.year, k.air_date, k.director, k.synopsis, k.duration_sec,
+                                  k.source_tier, k.favorite
                            FROM schedule s JOIN cartoons k ON k.id = s.cartoon_id
                            WHERE s.start_ts > ?
                            ORDER BY s.start_ts ASC LIMIT 12""",
@@ -1199,9 +1272,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 rows = [
                     dict(r)
                     for r in c.execute(
-                        """SELECT id, title, series, year, director, duration_sec, width, height,
-                                  size_bytes, source_tier, favorite, play_count, enabled, superseded, path
-                           FROM cartoons WHERE superseded=0 ORDER BY series, year, title"""
+                        """SELECT id, title, series, season, episode, year, air_date, director,
+                                  synopsis, duration_sec, width, height, video_codec, audio_codec,
+                                  audio_channels, bitrate_kbps, size_bytes, source_tier, favorite,
+                                  play_count, enabled, superseded, path
+                           FROM cartoons WHERE superseded=0 ORDER BY series, year, season, episode, title"""
                     ).fetchall()
                 ]
                 c.close()
