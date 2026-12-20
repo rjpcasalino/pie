@@ -1368,7 +1368,7 @@ def probe_ota_signal(stream_url: str, sample_sec: int = 6) -> dict:
         for m in re.finditer(r"frame=\s*(\d+)", stderr):
             frames = int(m.group(1))
         fps = round(frames / max(1, sample_sec), 1)
-        min_frames = max(60, int(sample_sec * 18))
+        min_frames = max(45, int(sample_sec * 12))
         ok = (frames >= min_frames) and (glitches <= OTA_MAX_PREFLIGHT_GLITCHES)
         grade = "CRISP" if (ok and glitches == 0) else ("CLEAN" if ok else "WEAK")
         summary = f"{grade} ({frames} frames @ {fps} fps, {glitches} decode glitch{'es' if glitches != 1 else ''} in {sample_sec}s)"
