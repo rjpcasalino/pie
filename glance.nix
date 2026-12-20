@@ -120,13 +120,8 @@ in
     };
   };
 
-  # Bluetooth Radar satellite (mesh node -> bt.home.arpa)
-  services.btSatellite = {
-    enable = true;
-    node = "glance";
-    location = "Glance";
-    memoryMax = "96M";
-  };
+  # Keep Bluetooth disabled on glance to avoid 2.4 GHz RF overlap with bufflehead/zerocool
+  hardware.bluetooth.enable = false;
 
   environment.systemPackages = with pkgs; [
     vim

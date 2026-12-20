@@ -321,13 +321,8 @@ in
 
   # Glances API v4 provided by ./pi-glances.nix for uniform Raspberry Pi model reporting
 
-  # Bluetooth Radar satellite (BT 5.0 mesh node -> bt.home.arpa)
-  services.btSatellite = {
-    enable = true;
-    node = "porthole";
-    location = "Porthole (BT 5.0)";
-    memoryMax = "128M";
-  };
+  # Keep Bluetooth disabled on porthole to avoid 2.4 GHz RF overlap with bufflehead/zerocool
+  hardware.bluetooth.enable = false;
 
   networking.firewall.allowedTCPPorts = [ 80 443 ];
 

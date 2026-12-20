@@ -26,6 +26,13 @@ from pathlib import Path
 from typing import Any
 
 from bleak import BleakClient, BleakScanner
+try:
+    from bleak.args.bluez import BlueZScannerArgs, OrPattern
+    from bleak.assigned_numbers import AdvertisementDataType
+except Exception:
+    BlueZScannerArgs = None  # type: ignore[assignment]
+    OrPattern = None  # type: ignore[assignment]
+    AdvertisementDataType = None  # type: ignore[assignment]
 
 from scenes import (
     SCENES,
@@ -121,7 +128,35 @@ async def _connect_with_retry(mac: str, adapter: str, timeout: float = 10.0, att
     raise last_err
 
 
-def _make_bleak_scanner(callback, adapter: str) -> BleakScanner:
+def _passive_or_patterns() -> list[Any]:
+    if OrPattern is None or AdvertisementDataType is None:
+        return []
+    return [
+        OrPattern(0, AdvertisementDataType.FLAGS, b"\x06"),
+        OrPattern(0, AdvertisementDataType.FLAGS, b"\x1a"),
+        OrPattern(0, AdvertisementDataType.FLAGS, b"\x02"),
+        OrPattern(0, AdvertisementDataType.FLAGS, b"\x04"),
+        OrPattern(0, AdvertisementDataType.FLAGS, b"\x05"),
+        OrPattern(0, AdvertisementDataType.FLAGS, b"\x18"),
+        OrPattern(0, AdvertisementDataType.MANUFACTURER_SPECIFIC_DATA, b"\x4c\x00"),
+        OrPattern(0, AdvertisementDataType.MANUFACTURER_SPECIFIC_DATA, b"\x75\x00"),
+        OrPattern(0, AdvertisementDataType.MANUFACTURER_SPECIFIC_DATA, b"\xe0\x00"),
+        OrPattern(0, AdvertisementDataType.MANUFACTURER_SPECIFIC_DATA, b"\x06\x00"),
+    ]
+
+
+def _make_bleak_scanner(callback, adapter: str, scan_mode: str = "passive") -> BleakScanner:
+    if scan_mode == "passive":
+        patterns = _passive_or_patterns()
+        if patterns:
+            try:
+                return BleakScanner(
+                    detection_callback=callback,
+                    scanning_mode="passive",
+                    bluez={"adapter": adapter, "or_patterns": patterns},
+                )
+            except TypeError:
+                pass
     try:
         return BleakScanner(detection_callback=callback, scanning_mode="active", bluez={"adapter": adapter})
     except TypeError:
@@ -851,7 +886,8 @@ class SatelliteAgent:
             with self._batch_lock:
                 self._pending[mac] = rec
 
-        log.info("Starting BLE satellite '%s' (%s) on %s -> hub %s", self.node, self.location, self.adapter, self.hub_url)
+        log.info("Starting BLE satellite '%s' (%s) on %s (passive receive-only) -> hub %s", self.node, self.location, self.adapter, self.hub_url)
+        scan_mode = os.environ.get("BT_SCAN_MODE", "passive").strip().lower()
         while True:
             while self._pause_req.is_set() or self._has_active_effect():
                 self._scan_paused.set()
@@ -863,7 +899,7 @@ class SatelliteAgent:
             self._scan_paused.clear()
             scanner = None
             try:
-                scanner = _make_bleak_scanner(callback, self.adapter)
+                scanner = _make_bleak_scanner(callback, self.adapter, scan_mode=scan_mode)
                 await scanner.start()
                 elapsed = 0.0
                 while elapsed < 180.0:
@@ -872,7 +908,11 @@ class SatelliteAgent:
                     await asyncio.sleep(0.25)
                     elapsed += 0.25
             except Exception as e:
-                log.warning("BLE scanner on %s error: %s", self.adapter, e)
+                err_s = str(e)
+                log.warning("BLE scanner (%s) on %s error: %s", scan_mode, self.adapter, err_s)
+                if scan_mode == "passive" and ("or_patterns" in err_s.lower() or "monitor" in err_s.lower() or "not supported" in err_s.lower() or "experimental" in err_s.lower()):
+                    log.warning("Falling back to active BLE scan on %s (BlueZ passive monitor unavailable)", self.adapter)
+                    scan_mode = "active"
                 await asyncio.sleep(3.0)
             finally:
                 if scanner is not None:
