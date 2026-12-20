@@ -24,6 +24,15 @@ let
     ${pkgs.procps}/bin/pkill -x mpv 2>/dev/null || true
     ${pkgs.sway}/bin/swaymsg "workspace number 1" >/dev/null 2>&1 || true
 
+    # Ensure Rock Home Lab Root CA is trusted in Chromium's NSS cert DB
+    mkdir -p "$HOME/.pki/nssdb"
+    if [ ! -f "$HOME/.pki/nssdb/cert9.db" ]; then
+      ${pkgs.nssTools}/bin/certutil -d "sql:$HOME/.pki/nssdb" -N --empty-password >/dev/null 2>&1 || true
+    fi
+    if ! ${pkgs.nssTools}/bin/certutil -d "sql:$HOME/.pki/nssdb" -L -n "Rock Home Lab Root CA" >/dev/null 2>&1; then
+      ${pkgs.nssTools}/bin/certutil -d "sql:$HOME/.pki/nssdb" -A -t "C,," -n "Rock Home Lab Root CA" -i ${./certs/rock-ca.crt} >/dev/null 2>&1 || true
+    fi
+
     # If Chromium isn't running with CDP yet, start it with only dash.home.arpa
     # (other modes open lazily on demand via CDP to save ~600-800 MB RAM)
     if ! ${pkgs.curl}/bin/curl -sf http://127.0.0.1:9222/json/list >/dev/null 2>&1; then
@@ -35,7 +44,6 @@ let
         --disable-session-crashed-bubble \
         --disable-infobars \
         --test-type \
-        --ignore-certificate-errors \
         --touch-events=enabled \
         --autoplay-policy=no-user-gesture-required \
         --ozone-platform=wayland \

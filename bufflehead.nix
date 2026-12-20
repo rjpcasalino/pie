@@ -757,7 +757,7 @@
         reverse_proxy 127.0.0.1:8096
       }
 
-      toons.home.arpa {
+      toons.home.arpa, toon.home.arpa {
         tls /etc/ssl/ca/wildcard.fullchain.crt /etc/ssl/ca/wildcard.key
         reverse_proxy 127.0.0.1:8097 {
           flush_interval -1
@@ -1489,6 +1489,7 @@
           ''"watch.home.arpa. IN A 192.168.12.122"''
           ''"jellyfin.home.arpa. IN A 192.168.12.122"''
           ''"toons.home.arpa. IN A 192.168.12.122"''
+          ''"toon.home.arpa. IN A 192.168.12.122"''
           ''"vault.home.arpa. IN A 192.168.12.122"''
           ''"peloton.home.arpa. IN A 192.168.12.91"''
           ''"yang.home.arpa. IN A 192.168.12.69"''
@@ -1515,6 +1516,7 @@
           ''"watch.home.arpa. IN AAAA 2001:470:b:68e::122"''
           ''"jellyfin.home.arpa. IN AAAA 2001:470:b:68e::122"''
           ''"toons.home.arpa. IN AAAA 2001:470:b:68e::122"''
+          ''"toon.home.arpa. IN AAAA 2001:470:b:68e::122"''
           ''"vault.home.arpa. IN AAAA 2001:470:b:68e::122"''
           ''"git.home.arpa. IN AAAA 2001:470:b:68e::122"''
           ''"sql.home.arpa. IN AAAA 2001:470:b:68e::122"''
