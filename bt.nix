@@ -81,11 +81,32 @@ in
     };
   };
 
-  # Clean LAN networking: wired eth0 only (disable NM + 2.4 GHz wlan0 to avoid DNS hijack & BT RF interference)
+  # Clean LAN networking: wired eth0 preferred, with 2.4 GHz wlan0 failover (floating 192.168.12.103 when eth0 is unplugged)
   networking.networkmanager.enable = lib.mkForce false;
+  networking.wireless = {
+    enable = true;
+    interfaces = [ "wlan0" ];
+    secretsFile = "/etc/wpa_supplicant/wireless.env";
+    networks."2.4AngryPeople" = {
+      pskRaw = "ext:PSK";
+    };
+  };
   networking.nameservers = lib.mkForce [ "2001:470:b:68e::80" "192.168.12.80" "192.168.12.122" ];
   networking.dhcpcd.extraConfig = ''
     nohook resolv.conf
+    interface eth0
+      metric 100
+    interface wlan0
+      metric 500
+  '';
+  networking.dhcpcd.runHook = ''
+    if [ "$(cat /sys/class/net/eth0/carrier 2>/dev/null || echo 0)" = "1" ]; then
+      ${pkgs.iproute2}/bin/ip addr del 192.168.12.103/24 dev wlan0 2>/dev/null || true
+      ${pkgs.iproute2}/bin/ip -6 addr del 2001:470:b:68e::103/64 dev wlan0 2>/dev/null || true
+    elif [ "$(cat /sys/class/net/wlan0/carrier 2>/dev/null || echo 0)" = "1" ]; then
+      ${pkgs.iproute2}/bin/ip addr replace 192.168.12.103/24 dev wlan0 2>/dev/null || true
+      ${pkgs.iproute2}/bin/ip -6 addr replace 2001:470:b:68e::103/64 dev wlan0 2>/dev/null || true
+    fi
   '';
   networking.useDHCP = false;
   networking.interfaces.eth0 = {
@@ -96,6 +117,9 @@ in
         prefixLength = 64;
       }
     ];
+  };
+  networking.interfaces.wlan0 = {
+    useDHCP = true;
   };
 
   networking.firewall = {
