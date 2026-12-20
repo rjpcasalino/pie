@@ -131,17 +131,13 @@ async def _connect_with_retry(mac: str, adapter: str, timeout: float = 10.0, att
 def _passive_or_patterns() -> list[Any]:
     if OrPattern is None or AdvertisementDataType is None:
         return []
+    # Keep <=5 patterns to stay within Broadcom Pi hardware AdvertisementMonitor slot limits
     return [
         OrPattern(0, AdvertisementDataType.FLAGS, b"\x06"),
         OrPattern(0, AdvertisementDataType.FLAGS, b"\x1a"),
         OrPattern(0, AdvertisementDataType.FLAGS, b"\x02"),
         OrPattern(0, AdvertisementDataType.FLAGS, b"\x04"),
-        OrPattern(0, AdvertisementDataType.FLAGS, b"\x05"),
-        OrPattern(0, AdvertisementDataType.FLAGS, b"\x18"),
         OrPattern(0, AdvertisementDataType.MANUFACTURER_SPECIFIC_DATA, b"\x4c\x00"),
-        OrPattern(0, AdvertisementDataType.MANUFACTURER_SPECIFIC_DATA, b"\x75\x00"),
-        OrPattern(0, AdvertisementDataType.MANUFACTURER_SPECIFIC_DATA, b"\xe0\x00"),
-        OrPattern(0, AdvertisementDataType.MANUFACTURER_SPECIFIC_DATA, b"\x06\x00"),
     ]
 
 
