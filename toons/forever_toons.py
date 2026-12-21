@@ -40,6 +40,7 @@ SCAN_DIRS = [
         "TOONS_SCAN_DIRS",
         "/mnt/mybook/media/TV/Looney Tunes (1930),"
         "/mnt/mybook/media/TV/Tiny Toon Adventures (1990),"
+        "/mnt/mybook/media/TV/Rocko's Modern Life (1993),"
         "/mnt/mybook/media/Toons",
     ).split(",")
     if p.strip()
@@ -271,6 +272,8 @@ def parse_cartoon_metadata(path: Path):
             series = "Looney Tunes"
         elif "tiny toon" in pl:
             series = "Tiny Toon Adventures"
+        elif "rocko" in pl:
+            series = "Rocko's Modern Life"
         elif "charlie brown" in pl:
             series = "Peanuts"
         elif "popeye" in pl:
