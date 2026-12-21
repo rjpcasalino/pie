@@ -426,6 +426,9 @@
 let currentSlot = null;
 let hls = null;
 let tuned = false;
+let lastPlayTime = -1;
+let stallSeconds = 0;
+let retuneCooldown = 0;
 let metvGuideCache = null;
 let guideFilter = 'matched';
 
@@ -461,24 +464,57 @@ function switchTab(name, el) {
 
 function tuneIn() {
   tuned = true;
+  stallSeconds = 0;
+  lastPlayTime = -1;
+  retuneCooldown = 6;
   document.getElementById('tuneOverlay').classList.add('hidden');
   const video = document.getElementById('video');
   video.onended = () => { if (tuned) setTimeout(tuneIn, 800); };
   const url = '/hls/live.m3u8?t=' + Date.now();
   if (hls) { hls.destroy(); hls = null; }
   if (Hls.isSupported()) {
-    hls = new Hls({ liveSyncDurationCount: 3, liveMaxLatencyDurationCount: 6, enableWorker: true });
+    hls = new Hls({
+      liveSyncDurationCount: 3,
+      liveMaxLatencyDurationCount: 8,
+      maxBufferLength: 20,
+      enableWorker: true,
+    });
     hls.loadSource(url);
     hls.attachMedia(video);
     hls.on(Hls.Events.MANIFEST_PARSED, () => video.play().catch(() => {}));
     hls.on(Hls.Events.ERROR, (_, data) => {
-      if (data.fatal) setTimeout(() => { if (tuned) tuneIn(); }, 2500);
+      if (data.fatal) {
+        if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+          hls.recoverMediaError();
+        } else {
+          setTimeout(() => { if (tuned) tuneIn(); }, 2000);
+        }
+      }
     });
   } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
     video.src = url;
     video.play().catch(() => {});
   }
 }
+
+// Stall watchdog: if live video freezes/spins > 8s (e.g. after server restart or PTS reset), auto-retune cleanly
+setInterval(() => {
+  if (!tuned) return;
+  if (retuneCooldown > 0) { retuneCooldown--; return; }
+  const video = document.getElementById('video');
+  if (!video || video.paused) { stallSeconds = 0; return; }
+  const ct = video.currentTime || 0;
+  if (Math.abs(ct - lastPlayTime) < 0.05) {
+    stallSeconds++;
+    if (stallSeconds >= 8) {
+      stallSeconds = 0;
+      tuneIn();
+    }
+  } else {
+    lastPlayTime = ct;
+    stallSeconds = 0;
+  }
+}, 1000);
 
 async function refreshStatus() {
   try {

@@ -639,6 +639,7 @@ class LinearBroadcaster:
         self.proc = None
         self.thread = None
         self.ts_offset = 0.0
+        self.seg_gen = 0
         self.use_vaapi = os.path.exists("/dev/dri/renderD128")
         self.current_playing = None
 
@@ -691,8 +692,9 @@ class LinearBroadcaster:
         self.thread.start()
 
     def _build_ffmpeg_cmd(self, path: str, seek_sec: float, ts_offset: float, use_vaapi: bool):
+        self.seg_gen += 1
         hls_m3u8 = str(HLS_DIR / "live.m3u8")
-        hls_seg = str(HLS_DIR / "seg_%06d.ts")
+        hls_seg = str(HLS_DIR / f"seg_{self.seg_gen:04d}_%06d.ts")
         cmd = [FFMPEG_BIN, "-hide_banner", "-loglevel", "warning", "-re"]
         if use_vaapi:
             cmd += ["-vaapi_device", "/dev/dri/renderD128"]
@@ -1779,11 +1781,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             fname = os.path.basename(path)
             target = HLS_DIR / fname
             if fname == "live.m3u8":
-                # Wait up to 8s for initial HLS segments on cold start
-                deadline = time.time() + 8.0
+                # Wait up to 12s for initial HLS segments on cold start
+                deadline = time.time() + 12.0
                 while time.time() < deadline:
-                    if target.exists() and target.stat().st_size > 40:
-                        break
+                    if target.exists():
+                        txt = target.read_text(encoding="utf-8", errors="ignore")
+                        if txt.count("#EXTINF:") >= 2:
+                            break
                     time.sleep(0.25)
             if not target.exists():
                 self._send_bytes(b"Stream warming up...", "text/plain", status=503)
