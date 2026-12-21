@@ -49,7 +49,8 @@ let
         --ozone-platform=wayland \
         --disable-gpu-compositing \
         --force-device-scale-factor=0.85 \
-        --disk-cache-dir=/mnt/usb/cache/chromium \
+        --disk-cache-dir=/tmp/chromium-cache \
+        --disk-cache-size=134217728 \
         --remote-debugging-port=9222 \
         --alsa-output-device=default \
         "https://dash.home.arpa" &
