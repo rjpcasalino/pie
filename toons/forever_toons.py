@@ -693,6 +693,14 @@ class LinearBroadcaster:
 
     def _build_ffmpeg_cmd(self, path: str, seek_sec: float, ts_offset: float, use_vaapi: bool):
         self.seg_gen += 1
+        # Prune orphaned tail segments from prior ffmpeg generations (>120s old)
+        cutoff = time.time() - 120.0
+        for p in HLS_DIR.glob("seg_*.ts"):
+            try:
+                if p.stat().st_mtime < cutoff:
+                    p.unlink()
+            except OSError:
+                pass
         hls_m3u8 = str(HLS_DIR / "live.m3u8")
         hls_seg = str(HLS_DIR / f"seg_{self.seg_gen:04d}_%06d.ts")
         cmd = [FFMPEG_BIN, "-hide_banner", "-loglevel", "warning", "-re"]
@@ -751,7 +759,7 @@ class LinearBroadcaster:
             "-flush_packets", "1",
             "-output_ts_offset", f"{ts_offset:.3f}",
             "-f", "tee",
-            f"[f=hls:hls_time=2:hls_list_size=8:hls_flags=delete_segments+append_list+discont_start+independent_segments+temp_file+omit_endlist:hls_segment_filename={hls_seg}]{hls_m3u8}|[f=mpegts]pipe:1",
+            f"[f=hls:hls_time=2:hls_list_size=18:hls_flags=delete_segments+append_list+discont_start+independent_segments+temp_file+omit_endlist:hls_segment_filename={hls_seg}]{hls_m3u8}|[f=mpegts]pipe:1",
         ]
         return cmd
 

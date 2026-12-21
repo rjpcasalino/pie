@@ -474,9 +474,12 @@ function tuneIn() {
   if (hls) { hls.destroy(); hls = null; }
   if (Hls.isSupported()) {
     hls = new Hls({
-      liveSyncDurationCount: 3,
-      liveMaxLatencyDurationCount: 8,
-      maxBufferLength: 20,
+      liveSyncDurationCount: 4,
+      liveMaxLatencyDurationCount: 14,
+      maxBufferLength: 24,
+      backBufferLength: 30,
+      maxBufferHole: 2.5,
+      nudgeMaxRetry: 10,
       enableWorker: true,
     });
     hls.loadSource(url);
