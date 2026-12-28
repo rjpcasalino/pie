@@ -17,6 +17,7 @@ import logging
 import os
 import re
 import socket
+import subprocess
 import threading
 import time
 import urllib.parse
@@ -66,6 +67,20 @@ HATCH_SOUNDS: dict[int, str] = {
 }
 
 
+GATT_IO_TIMEOUT = 8.0
+BURST_SCENE_MIN_INTERVAL = 15.0
+BURST_REFRESH_SEC = 180.0
+
+
+def _is_burst_effect(cfg: dict[str, Any] | None) -> bool:
+    if not cfg:
+        return False
+    try:
+        return float(cfg.get("interval") or 0.0) >= BURST_SCENE_MIN_INTERVAL
+    except (TypeError, ValueError):
+        return False
+
+
 def _make_bleak_client(mac_or_dev: Any, adapter: str | None, timeout: float = 12.0) -> BleakClient:
     if not adapter:
         return BleakClient(mac_or_dev, timeout=timeout)
@@ -73,6 +88,38 @@ def _make_bleak_client(mac_or_dev: Any, adapter: str | None, timeout: float = 12
         return BleakClient(mac_or_dev, timeout=timeout, bluez={"adapter": adapter})
     except TypeError:
         return BleakClient(mac_or_dev, adapter=adapter, timeout=timeout)
+
+
+async def _gatt_write(
+    cl: BleakClient,
+    uuid: str,
+    data: bytes,
+    response: bool = True,
+    timeout: float = GATT_IO_TIMEOUT,
+) -> None:
+    await asyncio.wait_for(cl.write_gatt_char(uuid, data, response=response), timeout=timeout)
+
+
+async def _gatt_read(cl: BleakClient, uuid: str, timeout: float = GATT_IO_TIMEOUT) -> bytes:
+    raw = await asyncio.wait_for(cl.read_gatt_char(uuid), timeout=timeout)
+    return bytes(raw)
+
+
+async def _bluez_force_reset(mac: str, adapter: str | None = None, remove: bool = False) -> None:
+    """Force BlueZ to drop any wedged/stale connection or GATT cache for mac."""
+    mac = mac.upper()
+
+    def _run() -> None:
+        cmds = [["bluetoothctl", "disconnect", mac]]
+        if remove:
+            cmds.append(["bluetoothctl", "remove", mac])
+        for cmd in cmds:
+            try:
+                subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4.0, check=False)
+            except Exception:
+                pass
+
+    await asyncio.to_thread(_run)
 
 
 async def _safe_disconnect(cl: BleakClient | None) -> None:
@@ -117,13 +164,14 @@ async def _connect_with_retry(mac: str, adapter: str, timeout: float = 10.0, att
         target = await _resolve_ble_target(mac, adapter, timeout=4.0 if attempt == 0 else 5.0)
         cl = _make_bleak_client(target, adapter, timeout=timeout)
         try:
-            await cl.connect()
+            await asyncio.wait_for(cl.connect(), timeout=timeout + 2.0)
             return cl
         except Exception as e:
             last_err = e
             await _safe_disconnect(cl)
+            await _bluez_force_reset(mac, adapter, remove=(attempt >= 1))
             if attempt + 1 < attempts:
-                await asyncio.sleep(0.6)
+                await asyncio.sleep(0.8)
     assert last_err is not None
     raise last_err
 
@@ -211,7 +259,17 @@ def _decode_hatch_feedback(raw: bytes) -> dict[str, Any]:
 
 
 class SatelliteAgent:
-    def __init__(self, node: str, location: str, adapter: str, hub_url: str, api_url: str, data_dir: Path):
+    def __init__(
+        self,
+        node: str,
+        location: str,
+        adapter: str,
+        hub_url: str,
+        api_url: str,
+        data_dir: Path,
+        zigbee_port: str = "",
+        zigbee_channel: int = 25,
+    ):
         self.node = node
         self.location = location
         self.adapter = adapter
@@ -219,6 +277,18 @@ class SatelliteAgent:
         self.api_url = api_url.rstrip("/")
         self.data_dir = data_dir
         self.effects_path = data_dir / "effects.json"
+        self.zigbee_port = zigbee_port.strip()
+        self.zigbee_channel = int(zigbee_channel)
+        self.zigbee: Any = None
+        if self.zigbee_port:
+            from zigbee_bridge import ZigbeeBridge
+            self.zigbee = ZigbeeBridge(
+                port=self.zigbee_port,
+                data_dir=self.data_dir,
+                node=self.node,
+                location=self.location,
+                channel=self.zigbee_channel,
+            )
 
         self.loop: asyncio.AbstractEventLoop | None = None
         self._op_lock: asyncio.Lock | None = None
@@ -230,14 +300,18 @@ class SatelliteAgent:
 
         self.ble_packets = 0
         self.active_effects: dict[str, dict[str, Any]] = {}
+        self._effect_clients: dict[str, BleakClient] = {}
         self._batch_lock = threading.Lock()
         self._pending: dict[str, dict[str, Any]] = {}
 
     def _public_effects(self) -> dict[str, dict[str, Any]]:
-        return {
+        out = {
             mac: {k: v for k, v in info.items() if not k.startswith("_")}
             for mac, info in self.active_effects.items()
         }
+        if self.zigbee is not None:
+            out.update(self.zigbee.public_effects())
+        return out
 
     def _save_effects(self) -> None:
         try:
@@ -279,7 +353,8 @@ class SatelliteAgent:
             log.warning("Could not load persisted effects: %s", e)
 
     def _has_active_effect(self) -> bool:
-        return bool(self.active_effects)
+        """True only when a persistent (fast) BLE scene holds a live link and requires pausing continuous scan."""
+        return any(not _is_burst_effect(cfg) for cfg in self.active_effects.values())
 
     async def _pause_scan_briefly(self) -> None:
         assert self._pause_req is not None and self._scan_paused is not None and self._resume_ok is not None
@@ -299,14 +374,108 @@ class SatelliteAgent:
         self._resume_ok.set()
 
     async def _effects_manager_loop(self) -> None:
-        clients: dict[str, BleakClient] = {}
+        clients = self._effect_clients
         last_discover_ts = 0.0
 
-        async def _close_client(m: str) -> None:
+        async def _close_client(m: str, force_reset: bool = False) -> None:
             cl = clients.pop(m, None)
             await _safe_disconnect(cl)
-            if m in self.active_effects:
+            if force_reset:
+                await _bluez_force_reset(m, self.adapter, remove=False)
+            if m in self.active_effects and not _is_burst_effect(self.active_effects.get(m)):
                 self.active_effects[m]["connected"] = False
+
+        async def _run_burst_step(m: str, cfg: dict[str, Any]) -> None:
+            """Connect-on-demand tick for slow scenes (e.g. circadian, sleep_fade): write step & disconnect immediately."""
+            now_ts = time.time()
+            step = compute_scene_step(cfg["effect"], now_ts, cfg.get("started_ts", now_ts), cfg)
+            iv = max(BURST_SCENE_MIN_INTERVAL, float(step.get("interval", cfg.get("interval", 30.0))))
+            target_bri = int(step.get("brightness", 100))
+            step_key = (
+                bool(step.get("done")),
+                step.get("mode"),
+                step.get("kelvin"),
+                step.get("x"),
+                step.get("y"),
+                target_bri,
+            )
+            last_write_ts = float(cfg.get("_last_write_ts") or 0.0)
+            # Skip redundant BLE connects when target state is identical and recently refreshed
+            if (
+                not step.get("done")
+                and cfg.get("_last_sent_key") == step_key
+                and (now_ts - last_write_ts) < BURST_REFRESH_SEC
+            ):
+                cfg["connected"] = True
+                cfg["burst_mode"] = True
+                cfg["current_color"] = step["label"]
+                cfg["current_hex"] = step["hex"]
+                cfg["current_brightness"] = target_bri
+                cfg["node"] = self.node
+                cfg["last_step_ts"] = now_ts
+                cfg["_next_step_ts"] = (int(now_ts / iv) + 1) * iv
+                return
+
+            assert self._op_lock is not None
+            async with self._op_lock:
+                if m not in self.active_effects or self.active_effects[m] is not cfg:
+                    return
+                await self._pause_scan_briefly()
+                cl: BleakClient | None = None
+                try:
+                    cl = await _connect_with_retry(m, self.adapter, timeout=10.0, attempts=2)
+                    await asyncio.sleep(0.35)
+                    if step.get("done"):
+                        await _gatt_write(cl, SILABS_LIGHT_STATE_UUID, fancylink_power(False), response=True)
+                        self.active_effects.pop(m, None)
+                        self._save_effects()
+                        log.info("Burst scene '%s' completed on %s (light powered off)", cfg["effect"], m)
+                        return
+                    if cfg.get("_last_write_ts") is None or cfg.get("_consec_err", 0) > 0:
+                        await _gatt_write(cl, SILABS_LIGHT_STATE_UUID, fancylink_power(True), response=True)
+                        await asyncio.sleep(0.25)
+                    if cfg.get("_last_bri") != target_bri or cfg.get("_last_write_ts") is None:
+                        await _gatt_write(
+                            cl,
+                            SILABS_LIGHT_STATE_UUID,
+                            fancylink_brightness(target_bri, trans=min(int(step["transition"]), 40)),
+                            response=True,
+                        )
+                        cfg["_last_bri"] = target_bri
+                        await asyncio.sleep(0.2)
+                    if step["mode"] == "temp":
+                        pkt = fancylink_temp(int(step["kelvin"]), trans=int(step["transition"]))
+                    else:
+                        pkt = fancylink_color_xy(int(step["x"]), int(step["y"]), trans=int(step["transition"]))
+                    await _gatt_write(cl, SILABS_LIGHT_STATE_UUID, pkt, response=True)
+                    done_ts = time.time()
+                    cfg["connected"] = True
+                    cfg["burst_mode"] = True
+                    cfg["current_color"] = step["label"]
+                    cfg["current_hex"] = step["hex"]
+                    cfg["current_brightness"] = target_bri
+                    cfg["steps"] = cfg.get("steps", 0) + 1
+                    cfg["last_step_ts"] = done_ts
+                    cfg["last_error"] = ""
+                    cfg["node"] = self.node
+                    cfg["_consec_err"] = 0
+                    cfg["_last_sent_key"] = step_key
+                    cfg["_last_write_ts"] = done_ts
+                    cfg["_next_step_ts"] = (int(done_ts / iv) + 1) * iv
+                    log.info("Burst scene '%s' synced %s (%s, %d%%) on %s", cfg["effect"], m, step["label"], target_bri, self.node)
+                except Exception as e:
+                    err_s = repr(e) if not str(e) else str(e)
+                    consec = int(cfg.get("_consec_err", 0)) + 1
+                    cfg["_consec_err"] = consec
+                    cfg["connected"] = False
+                    cfg["last_error"] = err_s
+                    cfg["_next_step_ts"] = time.time() + min(60.0, 12.0 * consec)
+                    log.warning("Burst scene '%s' error (%d) on %s: %s", cfg.get("effect"), consec, m, err_s)
+                    await _bluez_force_reset(m, self.adapter, remove=(consec >= 2))
+                finally:
+                    await _safe_disconnect(cl)
+                    await asyncio.sleep(0.25)
+                    self._resume_scan()
 
         try:
             while True:
@@ -318,14 +487,26 @@ class SatelliteAgent:
                     continue
 
                 for m in list(clients.keys()):
-                    if m not in self.active_effects or not clients[m].is_connected:
+                    cfg_m = self.active_effects.get(m)
+                    if not cfg_m or _is_burst_effect(cfg_m) or not clients[m].is_connected:
                         await _close_client(m)
 
                 dirty = bool(self._effects_dirty and self._effects_dirty.is_set())
                 if dirty and self._effects_dirty:
                     self._effects_dirty.clear()
 
-                unconnected = [m for m in list(self.active_effects.keys()) if m not in clients]
+                now = time.time()
+                # 1. Handle connect-on-demand burst scenes (e.g. circadian, sleep_fade)
+                for m, cfg in list(self.active_effects.items()):
+                    if not _is_burst_effect(cfg):
+                        continue
+                    due_ts = float(cfg.get("_next_step_ts") or 0.0)
+                    if dirty or now >= due_ts:
+                        await _run_burst_step(m, cfg)
+
+                # 2. Handle persistent fast scenes (interval < 15s)
+                persistent_macs = [m for m, cfg in list(self.active_effects.items()) if not _is_burst_effect(cfg)]
+                unconnected = [m for m in persistent_macs if m not in clients]
                 now = time.time()
                 need_discover = bool(unconnected) and (dirty or (not clients and (now - last_discover_ts) >= 8.0))
 
@@ -353,7 +534,7 @@ class SatelliteAgent:
                         await asyncio.sleep(0.5)
 
                         for m in unconnected:
-                            if m not in self.active_effects:
+                            if m not in self.active_effects or _is_burst_effect(self.active_effects.get(m)):
                                 continue
                             dev = found.get(m)
                             if dev is None:
@@ -365,29 +546,38 @@ class SatelliteAgent:
                             try:
                                 cfg_init = self.active_effects[m]
                                 init_step = compute_scene_step(cfg_init["effect"], time.time(), cfg_init.get("started_ts", time.time()), cfg_init)
+                                is_initial = int(cfg_init.get("steps") or 0) == 0
                                 cl = _make_bleak_client(dev, self.adapter, timeout=12.0)
-                                await cl.connect()
+                                await asyncio.wait_for(cl.connect(), timeout=14.0)
                                 await asyncio.sleep(0.45)
-                                await cl.write_gatt_char(SILABS_LIGHT_STATE_UUID, fancylink_power(True), response=True)
-                                await asyncio.sleep(0.35)
-                                await cl.write_gatt_char(SILABS_LIGHT_STATE_UUID, fancylink_brightness(init_step["brightness"], trans=2), response=True)
-                                await asyncio.sleep(0.4)
+                                if is_initial:
+                                    await _gatt_write(cl, SILABS_LIGHT_STATE_UUID, fancylink_power(True), response=True)
+                                    await asyncio.sleep(0.35)
+                                    init_trans = min(max(4, int(init_step.get("transition", 8))), 40)
+                                    await _gatt_write(cl, SILABS_LIGHT_STATE_UUID, fancylink_brightness(init_step["brightness"], trans=init_trans), response=True)
+                                    await asyncio.sleep(0.35)
+                                    cfg_init["_last_bri"] = init_step["brightness"]
                                 clients[m] = cl
                                 cfg_init["connected"] = True
                                 cfg_init["last_error"] = ""
                                 cfg_init["_consec_err"] = 0
-                                cfg_init["_last_bri"] = init_step["brightness"]
-                                log.info("Scene '%s' connected to %s on %s (%s)", cfg_init["effect"], m, self.adapter, self.node)
+                                log.info("Scene '%s' %s to %s on %s (%s)", cfg_init["effect"], "connected" if is_initial else "reconnected seamlessly", m, self.adapter, self.node)
                             except Exception as e:
                                 err_s = repr(e) if not str(e) else str(e)
                                 log.warning("Scene connect failed on %s: %s", m, err_s)
                                 self.active_effects[m]["connected"] = False
                                 self.active_effects[m]["last_error"] = err_s
                                 await _safe_disconnect(cl)
+                                await _bluez_force_reset(m, self.adapter, remove=True)
                                 await asyncio.sleep(0.5)
 
                 if not clients:
-                    await asyncio.sleep(2.0)
+                    slept = 0.0
+                    while slept < 1.0:
+                        if not self.active_effects or (self._effects_dirty and self._effects_dirty.is_set()):
+                            break
+                        await asyncio.sleep(0.25)
+                        slept += 0.25
                     continue
 
                 min_interval = 2.5
@@ -395,7 +585,7 @@ class SatelliteAgent:
                 for m in list(clients.keys()):
                     cfg = self.active_effects.get(m)
                     cl = clients.get(m)
-                    if not cfg or not cl or not cl.is_connected:
+                    if not cfg or _is_burst_effect(cfg) or not cl or not cl.is_connected:
                         await _close_client(m)
                         continue
                     now_ts = time.time()
@@ -405,26 +595,29 @@ class SatelliteAgent:
                     have_interval = True
                     try:
                         if step.get("done"):
-                            await cl.write_gatt_char(SILABS_LIGHT_STATE_UUID, fancylink_power(False), response=True)
+                            await _gatt_write(cl, SILABS_LIGHT_STATE_UUID, fancylink_power(False), response=True)
                             await _close_client(m)
                             self.active_effects.pop(m, None)
                             self._save_effects()
                             log.info("Scene '%s' completed on %s (light powered off)", cfg["effect"], m)
                             continue
                         target_bri = int(step.get("brightness", 100))
-                        if cfg.get("_last_bri") != target_bri:
-                            await cl.write_gatt_char(
+                        prev_bri = cfg.get("_last_bri")
+                        # Avoid tiny <=2% brightness micro-writes on fast scenes so Silabs PWM queue doesn't throw UNLIKELY_ERROR (0x0e)
+                        if prev_bri is None or abs(int(prev_bri) - target_bri) >= (3 if step_iv < 2.0 else 1):
+                            await _gatt_write(
+                                cl,
                                 SILABS_LIGHT_STATE_UUID,
                                 fancylink_brightness(target_bri, trans=min(int(step["transition"]), 40)),
                                 response=True,
                             )
                             cfg["_last_bri"] = target_bri
-                            await asyncio.sleep(0.15)
+                            await asyncio.sleep(0.24)
                         if step["mode"] == "temp":
                             pkt = fancylink_temp(int(step["kelvin"]), trans=int(step["transition"]))
                         else:
                             pkt = fancylink_color_xy(int(step["x"]), int(step["y"]), trans=int(step["transition"]))
-                        await cl.write_gatt_char(SILABS_LIGHT_STATE_UUID, pkt, response=True)
+                        await _gatt_write(cl, SILABS_LIGHT_STATE_UUID, pkt, response=True)
                         cfg["connected"] = True
                         cfg["current_color"] = step["label"]
                         cfg["current_hex"] = step["hex"]
@@ -440,8 +633,8 @@ class SatelliteAgent:
                         cfg["_consec_err"] = consec
                         cfg["last_error"] = err_s
                         log.warning("Scene '%s' step error (%d) on %s: %s", cfg.get("effect"), consec, m, err_s)
-                        if not cl.is_connected or consec >= 2:
-                            await _close_client(m)
+                        if not cl.is_connected or consec >= 2 or isinstance(e, asyncio.TimeoutError):
+                            await _close_client(m, force_reset=True)
 
                 next_tick = (int(time.time() / min_interval) + 1) * min_interval
                 wait_s = max(0.4, min(min_interval + 0.5, next_tick - time.time()))
@@ -540,14 +733,23 @@ class SatelliteAgent:
         if not self.loop:
             return {"ok": False, "error": "Satellite loop not initialized"}
         async def _stop():
-            self.active_effects.pop(mac, None)
+            was_active = self.active_effects.pop(mac, None)
             self._save_effects()
             if self._effects_dirty is not None:
                 self._effects_dirty.set()
-            await asyncio.sleep(0.4)
+            assert self._op_lock is not None
+            async with self._op_lock:
+                cl = self._effect_clients.pop(mac, None)
+                if cl is not None:
+                    await _safe_disconnect(cl)
+                    await _bluez_force_reset(mac, self.adapter, remove=False)
+                    await asyncio.sleep(0.8)
+                elif was_active is not None:
+                    await _bluez_force_reset(mac, self.adapter, remove=False)
+                    await asyncio.sleep(0.4)
             self._resume_scan()
             return {"ok": True, "action": "silabs_light_scene_stop", "node": self.node, "mac": mac}
-        return asyncio.run_coroutine_threadsafe(_stop(), self.loop).result(timeout=10.0)
+        return asyncio.run_coroutine_threadsafe(_stop(), self.loop).result(timeout=20.0)
 
     def run_exclusive(self, coro, timeout: float = 35.0) -> Any:
         if not self.loop:
@@ -641,6 +843,8 @@ class SatelliteAgent:
 
     def command(self, mac: str, action: str, params: dict[str, Any]) -> dict[str, Any]:
         mac = mac.upper()
+        if self.zigbee is not None and self.zigbee.owns_mac(mac):
+            return self.zigbee.command(mac, action, params)
         if action in ("silabs_light_xmas_start", "silabs_light_scene_start"):
             scene = "xmas" if action == "silabs_light_xmas_start" else str(params.get("scene") or params.get("effect") or "xmas")
             return self.start_scene(
@@ -703,7 +907,7 @@ class SatelliteAgent:
                     return {"ok": True, "node": self.node, "action": action, "uuid": GOVEE_WRITE_UUID, "sent_hex": pkt.hex()}
                 if action in ("silabs_light_on", "silabs_light_off", "silabs_light_read", "silabs_light_brightness", "silabs_light_color", "silabs_light_temp", "silabs_light_warm_white", "silabs_light_flash"):
                     if action == "silabs_light_read":
-                        raw = bytes(await client.read_gatt_char(SILABS_LIGHT_STATE_UUID))
+                        raw = await _gatt_read(client, SILABS_LIGHT_STATE_UUID)
                         return {
                             "ok": True,
                             "node": self.node,
@@ -718,41 +922,41 @@ class SatelliteAgent:
                         bri = max(20, min(100, int(params.get("brightness", 100))))
                         orig_state: dict[str, Any] = {}
                         try:
-                            orig_raw = bytes(await client.read_gatt_char(SILABS_LIGHT_STATE_UUID))
+                            orig_raw = await _gatt_read(client, SILABS_LIGHT_STATE_UUID)
                             orig_state = decode_fancylink_state(orig_raw)
                         except Exception:
                             pass
-                        await client.write_gatt_char(SILABS_LIGHT_STATE_UUID, fancylink_power(True), response=True)
+                        await _gatt_write(client, SILABS_LIGHT_STATE_UUID, fancylink_power(True), response=True)
                         await asyncio.sleep(0.12)
-                        await client.write_gatt_char(SILABS_LIGHT_STATE_UUID, fancylink_color_xy(fx, fy, trans=1), response=True)
+                        await _gatt_write(client, SILABS_LIGHT_STATE_UUID, fancylink_color_xy(fx, fy, trans=1), response=True)
                         for idx in range(count):
-                            await client.write_gatt_char(SILABS_LIGHT_STATE_UUID, fancylink_brightness(bri, trans=1), response=True)
+                            await _gatt_write(client, SILABS_LIGHT_STATE_UUID, fancylink_brightness(bri, trans=1), response=True)
                             await asyncio.sleep(0.28)
-                            await client.write_gatt_char(SILABS_LIGHT_STATE_UUID, fancylink_brightness(15, trans=1), response=True)
+                            await _gatt_write(client, SILABS_LIGHT_STATE_UUID, fancylink_brightness(15, trans=1), response=True)
                             await asyncio.sleep(0.22 if idx + 1 < count else 0.15)
                         # Restore previous bulb state cleanly unless caller is resuming a scene
                         if orig_state and params.get("restore", True):
                             if orig_state.get("power") == "off":
-                                await client.write_gatt_char(SILABS_LIGHT_STATE_UUID, fancylink_power(False), response=True)
+                                await _gatt_write(client, SILABS_LIGHT_STATE_UUID, fancylink_power(False), response=True)
                             else:
                                 orig_bri = max(1, int(orig_state.get("brightness_pct", 100)))
-                                await client.write_gatt_char(SILABS_LIGHT_STATE_UUID, fancylink_brightness(orig_bri, trans=2), response=True)
+                                await _gatt_write(client, SILABS_LIGHT_STATE_UUID, fancylink_brightness(orig_bri, trans=2), response=True)
                                 await asyncio.sleep(0.15)
                                 if orig_state.get("mode") == "ct" and orig_state.get("kelvin"):
-                                    await client.write_gatt_char(SILABS_LIGHT_STATE_UUID, fancylink_temp(int(orig_state["kelvin"]), trans=3), response=True)
+                                    await _gatt_write(client, SILABS_LIGHT_STATE_UUID, fancylink_temp(int(orig_state["kelvin"]), trans=3), response=True)
                                 elif orig_state.get("cie_x") or orig_state.get("cie_y"):
-                                    await client.write_gatt_char(SILABS_LIGHT_STATE_UUID, fancylink_color_xy(int(orig_state["cie_x"]), int(orig_state["cie_y"]), trans=3), response=True)
+                                    await _gatt_write(client, SILABS_LIGHT_STATE_UUID, fancylink_color_xy(int(orig_state["cie_x"]), int(orig_state["cie_y"]), trans=3), response=True)
                         return {"ok": True, "node": self.node, "action": action, "color": hx, "count": count, "restored": bool(orig_state and params.get("restore", True))}
                     if action == "silabs_light_warm_white":
                         kelvin = int(params.get("kelvin", 2700))
                         bri = int(params.get("brightness", 100))
                         trans = int(params.get("transition", 4))
-                        await client.write_gatt_char(SILABS_LIGHT_STATE_UUID, fancylink_power(True), response=True)
+                        await _gatt_write(client, SILABS_LIGHT_STATE_UUID, fancylink_power(True), response=True)
                         await asyncio.sleep(0.25)
-                        await client.write_gatt_char(SILABS_LIGHT_STATE_UUID, fancylink_brightness(bri, trans=2), response=True)
+                        await _gatt_write(client, SILABS_LIGHT_STATE_UUID, fancylink_brightness(bri, trans=2), response=True)
                         await asyncio.sleep(0.3)
                         pkt = fancylink_temp(kelvin, trans=trans)
-                        await client.write_gatt_char(SILABS_LIGHT_STATE_UUID, pkt, response=True)
+                        await _gatt_write(client, SILABS_LIGHT_STATE_UUID, pkt, response=True)
                         return {"ok": True, "node": self.node, "action": action, "kelvin": kelvin, "brightness": bri, "uuid": SILABS_LIGHT_STATE_UUID, "sent_hex": pkt.hex()}
                     if action == "silabs_light_on":
                         pkt = fancylink_power(True)
@@ -765,7 +969,7 @@ class SatelliteAgent:
                     else:
                         xu, yu = hex_to_cie_xy_u16(str(params.get("color", "#ffd4a3")))
                         pkt = fancylink_color_xy(xu, yu, trans=int(params.get("transition", 4)))
-                    await client.write_gatt_char(SILABS_LIGHT_STATE_UUID, pkt, response=True)
+                    await _gatt_write(client, SILABS_LIGHT_STATE_UUID, pkt, response=True)
                     return {"ok": True, "node": self.node, "action": action, "uuid": SILABS_LIGHT_STATE_UUID, "sent_hex": pkt.hex()}
                 if action in ("alert_high", "alert_mild", "alert_off"):
                     lvl = {"alert_off": 0, "alert_mild": 1, "alert_high": 2}[action]
@@ -830,11 +1034,14 @@ class SatelliteAgent:
                 "api_url": self.api_url,
                 "adapter": self.adapter,
                 "ble_packets": self.ble_packets,
-                "scanning": not self._has_active_effect(),
+                "scanning": (self.adapter.lower() not in ("", "none")) and (not self._has_active_effect()),
                 "active_effects": self._public_effects(),
                 "sightings": batch,
                 "ts": time.time(),
             }
+            if self.zigbee is not None:
+                payload["zigbee"] = self.zigbee.status_snapshot()
+                payload["zigbee_devices"] = self.zigbee.export_devices()
             try:
                 req = urllib.request.Request(
                     ingest_url,
@@ -858,6 +1065,13 @@ class SatelliteAgent:
         self._resume_ok = asyncio.Event()
         self._resume_ok.set()
         self._load_effects()
+        if self.zigbee is not None:
+            asyncio.create_task(self.zigbee.start())
+
+        if self.adapter.lower() in ("", "none"):
+            log.info("Starting Zigbee-only satellite '%s' (%s) -> hub %s", self.node, self.location, self.hub_url)
+            while True:
+                await asyncio.sleep(60)
 
         def callback(device, adv) -> None:
             self.ble_packets += 1
@@ -941,7 +1155,7 @@ def make_handler(agent: SatelliteAgent):
 
         def do_GET(self) -> None:
             if self.path == "/health":
-                self._send_json({
+                resp = {
                     "ok": True,
                     "node": agent.node,
                     "location": agent.location,
@@ -950,7 +1164,16 @@ def make_handler(agent: SatelliteAgent):
                     "scanning": not agent._has_active_effect(),
                     "active_effects": agent._public_effects(),
                     "ts": time.time(),
-                })
+                }
+                if agent.zigbee is not None:
+                    resp["zigbee"] = agent.zigbee.status_snapshot()
+                self._send_json(resp)
+                return
+            if self.path == "/zigbee/status":
+                if agent.zigbee is None:
+                    self._send_json({"enabled": False, "online": False})
+                else:
+                    self._send_json(agent.zigbee.status_snapshot())
                 return
             self._send_json({"error": "not found"}, 404)
 
@@ -963,6 +1186,19 @@ def make_handler(agent: SatelliteAgent):
                 body = json.loads(raw.decode() or "{}")
             except Exception:
                 body = {}
+
+            if path == "/zigbee/permit-join":
+                if agent.zigbee is None:
+                    self._send_json({"ok": False, "error": "Zigbee not enabled on this satellite"}, 400)
+                else:
+                    self._send_json(agent.zigbee.permit_join(int(body.get("seconds", 120))))
+                return
+            if path == "/zigbee/remove":
+                if agent.zigbee is None:
+                    self._send_json({"ok": False, "error": "Zigbee not enabled on this satellite"}, 400)
+                else:
+                    self._send_json(agent.zigbee.remove_device(str(body.get("ieee") or body.get("mac") or "")))
+                return
 
             if path.startswith("/probe/"):
                 mac = urllib.parse.unquote(path[len("/probe/"):]).strip("/")
@@ -997,6 +1233,8 @@ def main() -> None:
     p.add_argument("--port", type=int, default=8081)
     p.add_argument("--api-url", default="")
     p.add_argument("--data-dir", default="/var/lib/bt-satellite")
+    p.add_argument("--zigbee-port", default="")
+    p.add_argument("--zigbee-channel", type=int, default=25)
     args = p.parse_args()
 
     api_url = args.api_url or f"http://{args.node}.home.arpa:{args.port}"
@@ -1007,6 +1245,8 @@ def main() -> None:
         hub_url=args.hub,
         api_url=api_url,
         data_dir=Path(args.data_dir),
+        zigbee_port=args.zigbee_port,
+        zigbee_channel=args.zigbee_channel,
     )
 
     threading.Thread(target=agent.shipper_thread, daemon=True).start()

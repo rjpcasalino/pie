@@ -1,0 +1,624 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Homenet TV & AVR Control</title>
+<style>
+  :root {
+    --bg: #0f172a;
+    --card: #1e293b;
+    --card2: #263449;
+    --border: #334155;
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --cyan: #38bdf8;
+    --gold: #fbbf24;
+    --green: #4ade80;
+    --red: #f87171;
+    --purple: #a78bfa;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 12px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    font-size: 13px;
+    user-select: none;
+  }
+  .tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 10px;
+  }
+  .tab {
+    background: var(--card);
+    border: 1px solid var(--border);
+    color: var(--muted);
+    border-radius: 8px;
+    padding: 6px 9px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .tab.active {
+    background: #172554;
+    border-color: var(--cyan);
+    color: #fff;
+  }
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #475569;
+  }
+  .dot.on { background: var(--green); box-shadow: 0 0 6px var(--green); }
+  .dot.warn { background: var(--gold); }
+
+  .ctx-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    background: #0b1222;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 6px 10px;
+    margin-bottom: 10px;
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+  .ctx-bar b { color: var(--text); }
+  .mini-btn {
+    background: var(--card2);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: 6px;
+    padding: 3px 8px;
+    font-size: 11px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .mini-btn:hover { border-color: var(--cyan); color: var(--cyan); }
+
+  .panel {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px;
+    margin-bottom: 10px;
+  }
+  .head-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+  .title { font-size: 15px; font-weight: 700; }
+  .sub { font-size: 11.5px; color: var(--muted); }
+  .badge {
+    display: inline-block;
+    padding: 3px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    background: #334155;
+    color: var(--text);
+  }
+  .badge.on { background: rgba(74, 222, 128, 0.16); color: var(--green); border: 1px solid rgba(74, 222, 128, 0.4); }
+  .badge.off { background: rgba(148, 163, 184, 0.14); color: var(--muted); border: 1px solid #475569; }
+  .badge.warn { background: rgba(251, 191, 36, 0.16); color: var(--gold); border: 1px solid rgba(251, 191, 36, 0.4); }
+
+  .kv-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .kv {
+    background: rgba(15, 23, 42, 0.55);
+    border: 1px solid rgba(51, 65, 85, 0.7);
+    border-radius: 7px;
+    padding: 6px 8px;
+  }
+  .kv .k { font-size: 10px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+  .kv .v { font-size: 12.5px; font-weight: 600; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .section-label {
+    font-size: 10.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--muted);
+    margin: 0 0 7px 0;
+  }
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .btn {
+    background: var(--card2);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: 8px;
+    padding: 7px 10px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: border-color 0.12s, background 0.12s, transform 0.06s;
+  }
+  .btn:hover { border-color: var(--cyan); background: #2c3e58; }
+  .btn:active { transform: scale(0.97); }
+  .btn.primary { background: #0c4a6e; border-color: var(--cyan); color: #e0f2fe; }
+  .btn.good { background: rgba(22, 101, 52, 0.55); border-color: var(--green); color: #dcfce7; }
+  .btn.danger { background: rgba(127, 29, 29, 0.55); border-color: var(--red); color: #fee2e2; }
+  .btn.gold { background: rgba(120, 53, 15, 0.55); border-color: var(--gold); color: #fef3c7; }
+  .btn.active-chip { border-color: var(--cyan); background: #1e3a5f; color: #fff; }
+
+  .remote-wrap {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    gap: 10px;
+    align-items: center;
+  }
+  .rocker {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .rocker .btn { width: 100%; text-align: center; padding: 9px 6px; }
+  .dpad {
+    display: grid;
+    grid-template-columns: repeat(3, 44px);
+    grid-template-rows: repeat(3, 40px);
+    gap: 5px;
+    justify-content: center;
+  }
+  .dpad .btn { padding: 0; font-size: 14px; display: flex; align-items: center; justify-content: center; }
+  .dpad .ok { background: #0c4a6e; border-color: var(--cyan); font-size: 12px; font-weight: 700; }
+
+  .row-btns {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 6px;
+    margin-top: 8px;
+  }
+  .row-btns .btn { padding: 7px 4px; font-size: 11.5px; text-align: center; }
+
+  .text-row {
+    display: flex;
+    gap: 6px;
+  }
+  .text-row input {
+    flex: 1;
+    background: #0b1222;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    color: var(--text);
+    padding: 7px 10px;
+    font-size: 12.5px;
+    outline: none;
+  }
+  .text-row input:focus { border-color: var(--cyan); }
+
+  .shot-img {
+    width: 100%;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    margin-top: 8px;
+    display: none;
+    background: #000;
+  }
+
+  .vol-slider {
+    width: 100%;
+    accent-color: var(--cyan);
+    margin: 8px 0;
+  }
+
+  .toast {
+    position: fixed;
+    bottom: 10px;
+    left: 12px;
+    right: 12px;
+    background: #020617;
+    border: 1px solid var(--cyan);
+    color: #e0f2fe;
+    border-radius: 8px;
+    padding: 7px 10px;
+    font-size: 12px;
+    text-align: center;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.18s;
+  }
+  .toast.show { opacity: 1; }
+  .toast.err { border-color: var(--red); color: #fecaca; }
+</style>
+</head>
+<body>
+  <div class="tabs" id="tabs"></div>
+  <div class="ctx-bar" id="ctxBar">
+    <span>Loading live TV context…</span>
+  </div>
+  <div id="content"></div>
+  <div class="toast" id="toast"></div>
+
+<script>
+const params = new URLSearchParams(window.location.search);
+let activeId = params.get("id") || "firetv";
+let state = { devices: {}, context: {} };
+let toastTimer = null;
+
+function showToast(msg, isErr = false) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.className = "toast show" + (isErr ? " err" : "");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.className = "toast"; }, 2400);
+}
+
+async function apiPost(path, body = {}) {
+  try {
+    const r = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const d = await r.json().catch(() => ({}));
+    showToast(d.message || (r.ok ? "Done" : "Command failed"), !r.ok);
+    setTimeout(fetchState, 900);
+    return d;
+  } catch (e) {
+    showToast("Request error: " + e.message, true);
+  }
+}
+
+function isOn(d) {
+  if (!d) return false;
+  return ["Awake", "ON", "Online"].includes(d.power);
+}
+
+function renderTabs() {
+  const order = ["firetv", "samsung_q60", "samsung_m7", "porthole", "marantz"];
+  const wrap = document.getElementById("tabs");
+  wrap.innerHTML = "";
+  for (const id of order) {
+    const d = state.devices[id];
+    if (!d) continue;
+    const b = document.createElement("button");
+    b.className = "tab" + (id === activeId ? " active" : "");
+    const dotCls = isOn(d) ? "dot on" : (d.power === "Screensaver" ? "dot warn" : "dot");
+    b.innerHTML = `<span class="${dotCls}"></span>${d.name}`;
+    b.onclick = () => {
+      activeId = id;
+      const u = new URL(window.location.href);
+      u.searchParams.set("id", id);
+      window.history.replaceState({}, "", u);
+      renderAll();
+    };
+    wrap.appendChild(b);
+  }
+}
+
+function renderCtx() {
+  const ctx = state.context || {};
+  const tSummary = ctx.tuner_summary || "0/2 idle";
+  const toons = ctx.toons || {};
+  const toonsTxt = toons.title ? toons.title : "Off";
+  document.getElementById("ctxBar").innerHTML =
+    `<div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">` +
+    `<b>OTA:</b> ${esc(tSummary)} &nbsp;·&nbsp; <b>Toons:</b> ${esc(toonsTxt)}</div>` +
+    `<div style="display:flex;gap:4px">` +
+    `<button class="mini-btn" onclick="apiPost('api/toons/skip')">Skip Toon ⏭</button>` +
+    `<button class="mini-btn" onclick="apiPost('api/refresh')">↻</button>` +
+    `</div>`;
+}
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+}
+
+function renderFireTv(d) {
+  const pCls = isOn(d) ? "on" : (d.power === "Screensaver" ? "warn" : "off");
+  return `
+    <div class="panel">
+      <div class="head-row">
+        <div><div class="title">${esc(d.name)}</div><div class="sub">${esc(d.location)} · ${esc(d.ip)} · ${esc(d.launcher)}</div></div>
+        <span class="badge ${pCls}">${esc(d.power)}</span>
+      </div>
+      <div class="kv-grid">
+        <div class="kv"><div class="k">Active App</div><div class="v">${esc(d.app)}</div></div>
+        <div class="kv"><div class="k">Now Playing</div><div class="v">${esc(d.playing)}</div></div>
+        <div class="kv"><div class="k">Volume</div><div class="v">${esc(d.volume)}</div></div>
+        <div class="kv"><div class="k">Updated</div><div class="v">${esc(d.updated)}</div></div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="section-label">Power & Quick Launch</div>
+      <div class="chips">
+        <button class="btn good" onclick="apiPost('api/tvs/firetv/power',{mode:'wake'})">☀ Wake</button>
+        <button class="btn danger" onclick="apiPost('api/tvs/firetv/power',{mode:'sleep'})">☾ Sleep</button>
+        <button class="btn primary" onclick="apiPost('api/tvs/firetv/app',{app:'homenettv'})">📺 Homenet TV</button>
+        <button class="btn" onclick="apiPost('api/tvs/firetv/app',{app:'hdmi'})">🔌 HDMI Picker</button>
+        <button class="btn" onclick="apiPost('api/tvs/firetv/app',{app:'appletv'})">Apple TV</button>
+        <button class="btn" onclick="apiPost('api/tvs/firetv/app',{app:'jellyfin'})">Jellyfin</button>
+        <button class="btn" onclick="apiPost('api/tvs/firetv/app',{app:'youtube'})">YouTube</button>
+        <button class="btn gold" onclick="apiPost('api/tvs/firetv/app',{app:'launcher_switch'})">⇄ Switch Launcher</button>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="section-label">Remote Control</div>
+      <div class="remote-wrap">
+        <div class="rocker">
+          <button class="btn" onclick="apiPost('api/tvs/firetv/key',{key:'VOL_UP'})">VOL +</button>
+          <button class="btn" onclick="apiPost('api/tvs/firetv/key',{key:'MUTE'})">MUTE</button>
+          <button class="btn" onclick="apiPost('api/tvs/firetv/key',{key:'VOL_DOWN'})">VOL −</button>
+        </div>
+        <div class="dpad">
+          <div></div>
+          <button class="btn" onclick="apiPost('api/tvs/firetv/key',{key:'UP'})">▲</button>
+          <div></div>
+          <button class="btn" onclick="apiPost('api/tvs/firetv/key',{key:'LEFT'})">◀</button>
+          <button class="btn ok" onclick="apiPost('api/tvs/firetv/key',{key:'OK'})">OK</button>
+          <button class="btn" onclick="apiPost('api/tvs/firetv/key',{key:'RIGHT'})">▶</button>
+          <div></div>
+          <button class="btn" onclick="apiPost('api/tvs/firetv/key',{key:'DOWN'})">▼</button>
+          <div></div>
+        </div>
+        <div class="rocker">
+          <button class="btn" onclick="apiPost('api/tvs/firetv/key',{key:'CH_UP'})">CH ▲</button>
+          <button class="btn" onclick="apiPost('api/tvs/firetv/key',{key:'GUIDE'})">GUIDE</button>
+          <button class="btn" onclick="apiPost('api/tvs/firetv/key',{key:'CH_DOWN'})">CH ▼</button>
+        </div>
+      </div>
+      <div class="row-btns">
+        <button class="btn" onclick="apiPost('api/tvs/firetv/key',{key:'BACK'})">↩ Back</button>
+        <button class="btn" onclick="apiPost('api/tvs/firetv/key',{key:'HOME'})">⌂ Home</button>
+        <button class="btn" onclick="apiPost('api/tvs/firetv/key',{key:'MENU'})">☰ Menu</button>
+        <button class="btn" onclick="apiPost('api/tvs/firetv/key',{key:'PLAY_PAUSE'})">⏯ Play</button>
+        <button class="btn" onclick="apiPost('api/tvs/firetv/key',{key:'REWIND'})">⏪ RW</button>
+        <button class="btn" onclick="apiPost('api/tvs/firetv/key',{key:'FAST_FORWARD'})">⏩ FF</button>
+        <button class="btn" onclick="apiPost('api/tvs/firetv/key',{key:'INFO'})">ⓘ Info</button>
+        <button class="btn" onclick="apiPost('api/tvs/firetv/key',{key:'CC'})">CC</button>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="section-label">Send Text to TV Search Box</div>
+      <div class="text-row">
+        <input id="ftvText" placeholder="Type text to send to Fire TV…" onkeydown="if(event.key==='Enter')sendFtvText()" />
+        <button class="btn primary" onclick="sendFtvText()">Send</button>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="head-row" style="margin-bottom:4px">
+        <div class="section-label" style="margin:0">Live Screen Peek & Recovery</div>
+      </div>
+      <div class="chips">
+        <button class="btn primary" onclick="captureScreen()">📷 Capture Screen</button>
+        <button class="btn gold" onclick="apiPost('api/tvs/firetv/action',{action:'restart_homenettv'})">↻ Restart Homenet TV</button>
+        <button class="btn danger" onclick="if(confirm('Reboot Fire TV Omni?'))apiPost('api/tvs/firetv/action',{action:'reboot'})">⏻ Reboot TV</button>
+      </div>
+      <img id="ftvShot" class="shot-img" alt="Fire TV Screenshot" />
+    </div>`;
+}
+
+function sendFtvText() {
+  const inp = document.getElementById("ftvText");
+  if (!inp || !inp.value.trim()) return;
+  apiPost("api/tvs/firetv/text", { text: inp.value });
+  inp.value = "";
+}
+
+function captureScreen() {
+  const img = document.getElementById("ftvShot");
+  if (!img) return;
+  showToast("Capturing Fire TV screen…");
+  img.style.display = "block";
+  img.src = "api/tvs/firetv/screenshot.png?t=" + Date.now();
+}
+
+function renderTizen(d) {
+  const pCls = isOn(d) ? "on" : "off";
+  const pairCls = d.paired === "Paired" ? "on" : "warn";
+  const apps = (d.apps || []).map(a =>
+    `<button class="btn" onclick="apiPost('api/tvs/${d.id}/app',{app:'${a.id}'})">${esc(a.label)}</button>`
+  ).join("");
+  return `
+    <div class="panel">
+      <div class="head-row">
+        <div><div class="title">${esc(d.name)}</div><div class="sub">${esc(d.location)} · ${esc(d.ip)}</div></div>
+        <div style="display:flex;gap:5px">
+          <span class="badge ${pairCls}">${esc(d.paired)}</span>
+          <span class="badge ${pCls}">${esc(d.power)}</span>
+        </div>
+      </div>
+      <div class="kv-grid">
+        <div class="kv"><div class="k">Active App</div><div class="v">${esc(d.app)}</div></div>
+        <div class="kv"><div class="k">Now Playing</div><div class="v">${esc(d.playing)}</div></div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="section-label">Power & Apps</div>
+      <div class="chips">
+        <button class="btn good" onclick="apiPost('api/tvs/${d.id}/power',{mode:'wake'})">☀ Wake (WoL)</button>
+        <button class="btn danger" onclick="apiPost('api/tvs/${d.id}/power',{mode:'off'})">⏻ Power Off</button>
+        <button class="btn gold" onclick="pairTizen('${d.id}')">🔗 Pair Remote</button>
+        ${apps}
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="section-label">Tizen Remote Control</div>
+      <div class="remote-wrap">
+        <div class="rocker">
+          <button class="btn" onclick="apiPost('api/tvs/${d.id}/key',{key:'VOL_UP'})">VOL +</button>
+          <button class="btn" onclick="apiPost('api/tvs/${d.id}/key',{key:'MUTE'})">MUTE</button>
+          <button class="btn" onclick="apiPost('api/tvs/${d.id}/key',{key:'VOL_DOWN'})">VOL −</button>
+        </div>
+        <div class="dpad">
+          <div></div>
+          <button class="btn" onclick="apiPost('api/tvs/${d.id}/key',{key:'UP'})">▲</button>
+          <div></div>
+          <button class="btn" onclick="apiPost('api/tvs/${d.id}/key',{key:'LEFT'})">◀</button>
+          <button class="btn ok" onclick="apiPost('api/tvs/${d.id}/key',{key:'OK'})">OK</button>
+          <button class="btn" onclick="apiPost('api/tvs/${d.id}/key',{key:'RIGHT'})">▶</button>
+          <div></div>
+          <button class="btn" onclick="apiPost('api/tvs/${d.id}/key',{key:'DOWN'})">▼</button>
+          <div></div>
+        </div>
+        <div class="rocker">
+          <button class="btn" onclick="apiPost('api/tvs/${d.id}/key',{key:'CH_UP'})">CH ▲</button>
+          <button class="btn" onclick="apiPost('api/tvs/${d.id}/key',{key:'GUIDE'})">GUIDE</button>
+          <button class="btn" onclick="apiPost('api/tvs/${d.id}/key',{key:'CH_DOWN'})">CH ▼</button>
+        </div>
+      </div>
+      <div class="row-btns">
+        <button class="btn" onclick="apiPost('api/tvs/${d.id}/key',{key:'BACK'})">↩ Return</button>
+        <button class="btn" onclick="apiPost('api/tvs/${d.id}/key',{key:'HOME'})">⌂ Home</button>
+        <button class="btn" onclick="apiPost('api/tvs/${d.id}/key',{key:'SOURCE'})">🔌 Source</button>
+        <button class="btn" onclick="apiPost('api/tvs/${d.id}/key',{key:'PLAY_PAUSE'})">▶ Play</button>
+        <button class="btn" onclick="apiPost('api/tvs/${d.id}/key',{key:'PAUSE'})">⏸ Pause</button>
+        <button class="btn" onclick="apiPost('api/tvs/${d.id}/key',{key:'INFO'})">ⓘ Info</button>
+        <button class="btn" onclick="apiPost('api/tvs/${d.id}/key',{key:'MENU'})">☰ Menu</button>
+        <button class="btn" onclick="apiPost('api/tvs/${d.id}/key',{key:'CC'})">CC</button>
+      </div>
+    </div>`;
+}
+
+function pairTizen(id) {
+  showToast("Check TV screen and select Allow within 20s…");
+  apiPost(`api/tvs/${id}/action`, { action: "pair_tizen" });
+}
+
+function renderPorthole(d) {
+  const pCls = isOn(d) ? "on" : "off";
+  const modes = [
+    ["1", "Dashboard"], ["2", "Live TV"], ["3", "Forever Toons"], ["4", "Open WebUI"], ["5", "Uptime Kuma"]
+  ].map(([m, lbl]) =>
+    `<button class="btn ${d.mode_id === m ? 'active-chip' : ''}" onclick="apiPost('api/tvs/porthole/mode',{mode:'${m}'})">${lbl}</button>`
+  ).join("");
+  return `
+    <div class="panel">
+      <div class="head-row">
+        <div><div class="title">${esc(d.name)}</div><div class="sub">${esc(d.location)} · ${esc(d.ip)}</div></div>
+        <span class="badge ${pCls}">${esc(d.power)}</span>
+      </div>
+      <div class="kv-grid">
+        <div class="kv"><div class="k">Kiosk Mode</div><div class="v">${esc(d.mode)}</div></div>
+        <div class="kv"><div class="k">Now Playing</div><div class="v">${esc(d.playing)}</div></div>
+        <div class="kv"><div class="k">Recording</div><div class="v">${esc(d.recording)}</div></div>
+        <div class="kv"><div class="k">USB Disk Free</div><div class="v">${esc(d.disk_free)}</div></div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="section-label">Kiosk Screen Mode</div>
+      <div class="chips">${modes}</div>
+    </div>
+
+    <div class="panel">
+      <div class="section-label">Porthole TV Controls</div>
+      <div class="chips">
+        <button class="btn" onclick="apiPost('api/tvs/porthole/key',{key:'CH_UP'})">CH ▲</button>
+        <button class="btn" onclick="apiPost('api/tvs/porthole/key',{key:'CH_DOWN'})">CH ▼</button>
+        <button class="btn danger" onclick="apiPost('api/tvs/porthole/key',{key:'STOP'})">⏹ Stop</button>
+        <button class="btn gold" onclick="apiPost('api/tvs/porthole/key',{key:'REC'})">⏺ Toggle REC</button>
+        <button class="btn primary" onclick="apiPost('api/tvs/porthole/key',{key:'SKIP_TOON'})">⏭ Skip Cartoon</button>
+      </div>
+    </div>`;
+}
+
+function renderMarantz(d) {
+  const pCls = isOn(d) ? "on" : "off";
+  const inputs = (d.inputs || []).map(i =>
+    `<button class="btn ${d.input === i.id ? 'active-chip' : ''}" onclick="apiPost('api/tvs/marantz/action',{action:'set_input',value:'${i.id}'})">${esc(i.label)}</button>`
+  ).join("");
+  return `
+    <div class="panel">
+      <div class="head-row">
+        <div><div class="title">${esc(d.name)}</div><div class="sub">${esc(d.location)} · ${esc(d.ip)}</div></div>
+        <span class="badge ${pCls}">${esc(d.power)}</span>
+      </div>
+      <div class="kv-grid">
+        <div class="kv"><div class="k">Input</div><div class="v">${esc(d.input)}</div></div>
+        <div class="kv"><div class="k">Volume</div><div class="v">${esc(d.volume)}</div></div>
+        <div class="kv"><div class="k">Mute</div><div class="v">${esc(d.mute)}</div></div>
+        <div class="kv"><div class="k">Updated</div><div class="v">${esc(d.updated)}</div></div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="section-label">Power & Volume</div>
+      <div class="chips" style="margin-bottom:8px">
+        <button class="btn good" onclick="apiPost('api/tvs/marantz/power',{mode:'on'})">☀ Power On</button>
+        <button class="btn danger" onclick="apiPost('api/tvs/marantz/power',{mode:'standby'})">☾ Standby</button>
+        <button class="btn" onclick="apiPost('api/tvs/marantz/key',{key:'VOL_DOWN'})">VOL −</button>
+        <button class="btn gold" onclick="apiPost('api/tvs/marantz/key',{key:'MUTE'})">🔇 Mute</button>
+        <button class="btn" onclick="apiPost('api/tvs/marantz/key',{key:'VOL_UP'})">VOL +</button>
+      </div>
+      <input class="vol-slider" type="range" min="0" max="65" value="${Math.round(d.volume_num || 25)}"
+        oninput="document.getElementById('mVolLbl').textContent=this.value+' ('+(this.value-80)+' dB)'"
+        onchange="apiPost('api/tvs/marantz/action',{action:'set_volume',value:Number(this.value)})" />
+      <div class="sub">Target volume: <b id="mVolLbl">${Math.round(d.volume_num || 25)} (${Math.round(d.volume_num || 25)-80} dB)</b> (capped at 65 for safety)</div>
+    </div>
+
+    <div class="panel">
+      <div class="section-label">Input Source</div>
+      <div class="chips">${inputs}</div>
+    </div>`;
+}
+
+function renderAll() {
+  renderTabs();
+  renderCtx();
+  const d = state.devices[activeId];
+  const root = document.getElementById("content");
+  if (!d) {
+    root.innerHTML = `<div class="panel">Loading device state…</div>`;
+    return;
+  }
+  // Preserve Fire TV text input & screenshot while refreshing
+  const prevTxt = document.getElementById("ftvText")?.value || "";
+  const prevShot = document.getElementById("ftvShot")?.src || "";
+  const prevShotShow = document.getElementById("ftvShot")?.style.display === "block";
+
+  if (d.type === "firetv") root.innerHTML = renderFireTv(d);
+  else if (d.type === "tizen") root.innerHTML = renderTizen(d);
+  else if (d.type === "porthole") root.innerHTML = renderPorthole(d);
+  else if (d.type === "marantz") root.innerHTML = renderMarantz(d);
+
+  if (prevTxt && document.getElementById("ftvText")) document.getElementById("ftvText").value = prevTxt;
+  if (prevShotShow && prevShot && document.getElementById("ftvShot")) {
+    const img = document.getElementById("ftvShot");
+    img.src = prevShot;
+    img.style.display = "block";
+  }
+}
+
+async function fetchState() {
+  try {
+    const r = await fetch("api/tvs");
+    if (!r.ok) return;
+    state = await r.json();
+    if (!state.devices[activeId]) activeId = Object.keys(state.devices)[0] || "firetv";
+    renderAll();
+  } catch (e) {}
+}
+
+fetchState();
+setInterval(fetchState, 6000);
+</script>
+</body>
+</html>

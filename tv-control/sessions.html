@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Homenet Antigravity Sessions</title>
+<style>
+  :root {
+    --bg: #0f172a;
+    --card: #1e293b;
+    --card2: #263449;
+    --border: #334155;
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --cyan: #38bdf8;
+    --purple: #a78bfa;
+    --gold: #fbbf24;
+    --green: #4ade80;
+    --red: #f87171;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 12px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    font-size: 13px;
+  }
+  .top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+  .nodes { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    background: var(--card);
+    border: 1px solid var(--border);
+    color: var(--muted);
+  }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: #475569; }
+  .dot.on { background: var(--green); box-shadow: 0 0 6px var(--green); }
+  .dot.cached { background: var(--gold); }
+  .controls {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 10px;
+    flex-wrap: wrap;
+  }
+  .tab, .btn {
+    background: var(--card);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: 7px;
+    padding: 5px 10px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .tab.active { background: #172554; border-color: var(--cyan); color: #fff; }
+  .btn:hover { background: var(--card2); }
+  input.search {
+    flex: 1;
+    min-width: 140px;
+    background: #0b1222;
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: 7px;
+    padding: 6px 10px;
+    font-size: 12px;
+    outline: none;
+  }
+  input.search:focus { border-color: var(--cyan); }
+  .list { display: flex; flex-direction: column; gap: 8px; }
+  details.sess {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 9px 11px;
+  }
+  details.sess[open] { border-color: var(--cyan); }
+  details.sess summary {
+    list-style: none;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  details.sess summary::-webkit-details-marker { display: none; }
+  .s-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 11.5px;
+  }
+  .s-left { display: flex; align-items: center; gap: 6px; }
+  .nbadge {
+    padding: 2px 6px;
+    border-radius: 5px;
+    font-size: 10.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+  }
+  .nbadge.zits { background: rgba(56,189,248,0.18); color: var(--cyan); border: 1px solid rgba(56,189,248,0.4); }
+  .nbadge.arty { background: rgba(167,139,250,0.18); color: var(--purple); border: 1px solid rgba(167,139,250,0.4); }
+  .sid { font-family: ui-monospace, monospace; color: var(--gold); font-size: 11px; }
+  .meta { color: var(--muted); font-size: 11px; }
+  .req { color: var(--text); font-size: 12.5px; line-height: 1.35; }
+  .arts { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
+  .art {
+    background: #0b1222;
+    border: 1px solid var(--border);
+    color: var(--cyan);
+    border-radius: 5px;
+    padding: 1px 6px;
+    font-size: 10.5px;
+    font-family: ui-monospace, monospace;
+  }
+  .detail-body {
+    margin-top: 9px;
+    padding-top: 9px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .section-lbl { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-weight: 700; }
+  ol.reqs { margin: 0; padding-left: 18px; color: var(--text); font-size: 12px; display: flex; flex-direction: column; gap: 3px; }
+  .reply {
+    background: #0b1222;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 7px 9px;
+    color: var(--muted);
+    font-size: 11.5px;
+    line-height: 1.4;
+  }
+  .actions { display: flex; flex-wrap: wrap; gap: 6px; }
+  .toast {
+    position: fixed; bottom: 12px; left: 50%; transform: translateX(-50%);
+    background: #0b1222; border: 1px solid var(--cyan); color: #fff;
+    padding: 6px 12px; border-radius: 8px; font-size: 12px; display: none; z-index: 99;
+  }
+</style>
+</head>
+<body>
+  <div class="top">
+    <div class="nodes" id="nodes"></div>
+    <button class="btn" onclick="forceRefresh()">↻ Refresh</button>
+  </div>
+  <div class="controls">
+    <button class="tab active" data-node="all" onclick="setNode('all')">All</button>
+    <button class="tab" data-node="zits" onclick="setNode('zits')">zits</button>
+    <button class="tab" data-node="arty" onclick="setNode('arty')">arty</button>
+    <input class="search" id="q" placeholder="Filter by keyword, ID, or artifact…" oninput="render()" />
+  </div>
+  <div class="list" id="list"><div class="meta">Loading sessions across zits &amp; arty…</div></div>
+  <div class="toast" id="toast"></div>
+
+<script>
+let data = { nodes: {}, sessions: [] };
+let activeNode = "all";
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+function toast(msg) {
+  const t = document.getElementById("toast");
+  t.textContent = msg;
+  t.style.display = "block";
+  clearTimeout(t._tm);
+  t._tm = setTimeout(() => { t.style.display = "none"; }, 2200);
+}
+function setNode(n) {
+  activeNode = n;
+  document.querySelectorAll(".tab").forEach(b => b.classList.toggle("active", b.dataset.node === n));
+  render();
+}
+function copyText(txt, label) {
+  navigator.clipboard.writeText(txt).then(() => toast("Copied " + label)).catch(() => toast(txt));
+}
+async function forceRefresh() {
+  toast("Polling zits & arty…");
+  await fetch("/sessions/refresh", { method: "POST" });
+  await load();
+}
+function render() {
+  const nwrap = document.getElementById("nodes");
+  const nodes = data.nodes || {};
+  nwrap.innerHTML = Object.keys(nodes).map(n => {
+    const st = nodes[n] || {};
+    const cls = st.online ? "on" : "cached";
+    const lbl = st.online ? `${n} · ${st.count || 0} (live)` : `${n} · ${st.count || 0} (cached)`;
+    return `<span class="pill"><span class="dot ${cls}"></span>${esc(lbl)}</span>`;
+  }).join("");
+
+  const q = (document.getElementById("q").value || "").trim().toLowerCase();
+  const list = (data.sessions || []).filter(s => {
+    if (activeNode !== "all" && s.node !== activeNode) return false;
+    if (!q) return true;
+    const hay = [s.id, s.node, s.first_req, s.last_req, ...(s.recent_reqs || []), ...(s.artifacts || [])].join(" ").toLowerCase();
+    return hay.includes(q);
+  });
+
+  const openIds = new Set([...document.querySelectorAll("details.sess[open]")].map(el => el.dataset.id));
+  const wrap = document.getElementById("list");
+  if (!list.length) {
+    wrap.innerHTML = `<div class="meta">No matching sessions.</div>`;
+    return;
+  }
+  wrap.innerHTML = list.map(s => {
+    const arts = (s.artifacts || []).map(a => `<span class="art">${esc(a)}</span>`).join("");
+    const reqs = (s.recent_reqs || []).map(r => `<li>${esc(r)}</li>`).join("");
+    const sshCmd = `ssh ${s.node} -t "agy --resume ${s.id}"`;
+    const localCmd = `agy --resume ${s.id}`;
+    const isOpen = openIds.has(s.id) ? " open" : "";
+    return `
+      <details class="sess" data-id="${esc(s.id)}"${isOpen}>
+        <summary>
+          <div class="s-head">
+            <div class="s-left">
+              <span class="nbadge ${esc(s.node)}">${esc(s.node)}</span>
+              <span class="sid">${esc(s.short_id)}</span>
+              <span class="meta">${esc(s.turns)} turns</span>
+            </div>
+            <span class="meta">${esc(s.updated)}</span>
+          </div>
+          <div class="req">${esc(s.last_req || s.first_req || "(untitled)")}</div>
+          ${arts ? `<div class="arts">${arts}</div>` : ""}
+        </summary>
+        <div class="detail-body">
+          <div class="section-lbl">Recent User Requests</div>
+          <ol class="reqs">${reqs}</ol>
+          ${s.last_reply ? `<div class="section-lbl">Last Assistant Reply</div><div class="reply">${esc(s.last_reply)}</div>` : ""}
+          <div class="actions">
+            <button class="btn" onclick="copyText(${JSON.stringify(localCmd)}, 'agy resume command')">📋 Copy agy --resume</button>
+            <button class="btn" onclick="copyText(${JSON.stringify(sshCmd)}, 'SSH resume command')">💻 Copy SSH Resume</button>
+            <button class="btn" onclick="copyText(${JSON.stringify(s.id)}, 'session ID')">🔑 Copy ID</button>
+          </div>
+        </div>
+      </details>`;
+  }).join("");
+}
+async function load() {
+  try {
+    const r = await fetch("/sessions/api");
+    if (!r.ok) return;
+    data = await r.json();
+    render();
+  } catch (e) {}
+}
+load();
+setInterval(load, 20000);
+</script>
+</body>
+</html>
