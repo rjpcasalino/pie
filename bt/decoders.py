@@ -7,6 +7,8 @@ import re
 import struct
 from typing import Any
 
+from powerview import decode_powerview_mfg
+
 # Bluetooth SIG Company Identifiers (common consumer, audio, IoT, auto, medical, smart home vendors)
 COMPANY_IDS: dict[int, str] = {
     0x0001: "Nokia",
@@ -705,7 +707,14 @@ def decode_ble_advertisement(
                 vendor = "Hunter Douglas"
                 protocols.append("PowerView Gen 3")
                 category = "Smart Home"
-                device_type = "Hunter Douglas PowerView Shade"
+                controllable_profile = "powerview_shade"
+                pv = decode_powerview_mfg(payload)
+                if pv:
+                    details["shade"] = pv
+                    details["battery_pct"] = pv["battery_pct"]
+                    device_type = f"Hunter Douglas {pv['model_name']}"
+                else:
+                    device_type = "Hunter Douglas PowerView Shade"
             elif cid == 0x0878:
                 vendor = "Chamberlain (myQ)"
                 protocols.append("myQ BLE")
@@ -866,7 +875,8 @@ def decode_ble_advertisement(
     if "fdc1" in short_uuids:
         vendor = "Hunter Douglas"
         category = "Smart Home"
-        device_type = "Hunter Douglas PowerView Shade"
+        device_type = device_type or "Hunter Douglas PowerView Shade"
+        controllable_profile = controllable_profile or "powerview_shade"
     if "feaf" in short_uuids:
         vendor = "Google (Nest)"
         category = "Smart Home"
@@ -918,7 +928,8 @@ def decode_ble_advertisement(
         if ln.startswith("ari:"):
             vendor = "Hunter Douglas"
             category = "Smart Home"
-            device_type = "Hunter Douglas PowerView Shade"
+            device_type = device_type or "Hunter Douglas PowerView Shade"
+            controllable_profile = controllable_profile or "powerview_shade"
         elif "bweetech" in ln:
             vendor = "Bweetech"
             category = "Smart Home"

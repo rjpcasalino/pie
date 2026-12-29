@@ -5,7 +5,7 @@ import { useRadar } from "../context/RadarContext";
 import ScenePicker from "./ScenePicker";
 
 export default function DeviceControls({ device, compact = false }) {
-  const { sendCommand, hatchStates, lightStates, scenes, showToast } = useRadar();
+  const { sendCommand, hatchStates, lightStates, scenes, powerview, showToast } = useRadar();
   const [busy, setBusy] = useState("");
   const [lastOut, setLastOut] = useState(null);
   const [hatchBri, setHatchBri] = useState(40);
@@ -339,6 +339,131 @@ export default function DeviceControls({ device, compact = false }) {
     );
   }
 
+  if (profile === "powerview_shade") {
+    const sh = (device.details && device.details.shade) || {};
+    const pos = sh.position_pct != null ? Math.round(sh.position_pct) : null;
+    const tilt = sh.tilt_pct != null ? Math.round(sh.tilt_pct) : null;
+    const bat =
+      sh.battery_pct != null
+        ? sh.battery_pct
+        : device.details && device.details.probe && device.details.probe.battery_pct != null
+        ? device.details.probe.battery_pct
+        : null;
+    const encrypted = sh.encrypted !== false;
+    const keyReady = !encrypted || Boolean(powerview && powerview.configured);
+    const statusLabel = sh.is_opening
+      ? `▲ OPENING (${pos ?? "--"}%)`
+      : sh.is_closing
+      ? `▼ CLOSING (${pos ?? "--"}%)`
+      : pos === null
+      ? "WAITING FOR TELEMETRY"
+      : pos <= 1
+      ? "CLOSED (0%)"
+      : pos >= 99
+      ? "OPEN (100%)"
+      : `${pos}% OPEN`;
+
+    return (
+      <View style={styles.wrap}>
+        <View style={styles.shadeStatusCard}>
+          <View style={styles.shadeStatusTop}>
+            <Text style={styles.shadeStatusMain}>{statusLabel}</Text>
+            <Text style={styles.shadeStatusRight}>
+              {tilt !== null && sh.has_tilt !== false ? `Tilt ${tilt}% · ` : ""}
+              {bat !== null ? `🔋 ${bat}%${sh.battery_charging ? " ⚡" : ""}` : ""}
+              {sh.reset_clock ? " · 🕒 Clock Reset" : ""}
+            </Text>
+          </View>
+          <View style={styles.posTrack}>
+            <View
+              style={[
+                styles.posFill,
+                {
+                  width: `${Math.max(3, Math.min(100, pos ?? 0))}%`,
+                  backgroundColor: pos != null && pos > 1 ? COLORS.accent : COLORS.dim,
+                },
+              ]}
+            />
+          </View>
+        </View>
+
+        {!keyReady ? (
+          <Text style={styles.keyNotice}>
+            🔒 Encrypted shade (Home {sh.home_id_hex || "0xa126"}) — enter your 32-hex PowerView HomeKey in the Shades header to enable motor movement.
+          </Text>
+        ) : null}
+
+        <View style={styles.row}>
+          {renderBtn("▲ Open", () => run("powerview_open", {}, "Open Shade"), "warm", "powerview_open")}
+          {renderBtn("⏹ Stop", () => run("powerview_stop", {}, "Stop Shade"), "danger", "powerview_stop")}
+          {renderBtn("▼ Close", () => run("powerview_close", {}, "Close Shade"), "secondary", "powerview_close")}
+          {renderBtn("🔔 Beep", () => run("powerview_identify", { beeps: 3 }, "Identify Shade"), "primary", "powerview_identify")}
+        </View>
+
+        <Text style={styles.miniLabel}>LIFT POSITION PRESETS</Text>
+        <View style={styles.row}>
+          {[0, 25, 50, 75, 100].map((pct) =>
+            renderBtn(
+              pct === 0 ? "0%" : pct === 100 ? "100%" : `${pct}%`,
+              () => run("powerview_position", { position: pct }, `Position ${pct}%`),
+              pos !== null && Math.abs(pos - pct) <= 3 ? "emerald" : "secondary",
+              `pv_pos_${pct}`
+            )
+          )}
+          {renderBtn(
+            "🐢 Quiet 50%",
+            () => run("powerview_position", { position: 50, velocity: 15 }, "Quiet 50%"),
+            "secondary",
+            "pv_quiet_50"
+          )}
+        </View>
+
+        {sh.has_tilt !== false ? (
+          <>
+            <Text style={styles.miniLabel}>VANE TILT</Text>
+            <View style={styles.row}>
+              {[
+                { label: "Closed 0%", val: 0 },
+                { label: "25%", val: 25 },
+                { label: "Open Vanes 50%", val: 50 },
+                { label: "75%", val: 75 },
+                { label: "100%", val: 100 },
+              ].map((t) =>
+                renderBtn(
+                  t.label,
+                  () => run("powerview_tilt", { tilt: t.val }, `Tilt ${t.val}%`),
+                  tilt !== null && Math.abs(tilt - t.val) <= 3 ? "emerald" : "secondary",
+                  `pv_tilt_${t.val}`
+                )
+              )}
+            </View>
+          </>
+        ) : null}
+
+        {sh.reset_clock && keyReady ? (
+          <View style={styles.row}>
+            {renderBtn(
+              "🕒 Sync Shade Clock",
+              () => run("powerview_sync_clock", {}, "Sync Clock"),
+              "secondary",
+              "powerview_sync_clock"
+            )}
+          </View>
+        ) : null}
+
+        {lastOut && (
+          <View style={styles.outBox}>
+            <Text style={[styles.outText, { color: lastOut.ok ? COLORS.greenText : COLORS.redText }]}>
+              {lastOut.ok
+                ? `OK · ${lastOut.action}${lastOut.routed_node ? ` via ${lastOut.routed_node}` : ""}`
+                : `Error: ${lastOut.error || "failed"}`}
+            </Text>
+          </View>
+        )}
+      </View>
+    );
+  }
+
   if (profile === "immediate_alert") {
     return (
       <View style={styles.wrap}>
@@ -430,6 +555,45 @@ const styles = StyleSheet.create({
   },
   hatchStatusText: { color: COLORS.text, fontSize: 12.5, flex: 1 },
   alexaNote: { fontSize: 11.5, color: COLORS.muted, lineHeight: 16 },
+  shadeStatusCard: {
+    backgroundColor: COLORS.panelDeep,
+    borderColor: COLORS.border,
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    gap: 7,
+  },
+  shadeStatusTop: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    flexWrap: "wrap",
+    gap: 6,
+  },
+  shadeStatusMain: { color: COLORS.text, fontSize: 12.5, fontWeight: "800" },
+  shadeStatusRight: { color: COLORS.muted, fontSize: 12, fontWeight: "600" },
+  posTrack: {
+    height: 7,
+    borderRadius: 999,
+    backgroundColor: "rgba(37, 51, 88, 0.7)",
+    overflow: "hidden",
+  },
+  posFill: {
+    height: "100%",
+    borderRadius: 999,
+  },
+  keyNotice: {
+    fontSize: 11.5,
+    color: COLORS.amberText,
+    backgroundColor: COLORS.amberBg,
+    borderColor: COLORS.amberBorder,
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    lineHeight: 16,
+  },
   outBox: {
     backgroundColor: COLORS.panelDeep,
     borderColor: COLORS.border,

@@ -42,6 +42,7 @@ from decoders import (
     lookup_oui,
     rssi_proximity,
 )
+from powerview import POWERVIEW_SVC_UUID, execute_powerview_gatt, parse_home_key
 from scenes import (
     NOTIFY_COLORS,
     SCENES,
@@ -71,6 +72,7 @@ DATA_DIR = Path(os.environ.get("BT_RADAR_DATA_DIR", "/var/lib/bt-radar"))
 DB_PATH = DATA_DIR / "bt_radar.db"
 EFFECTS_PATH = DATA_DIR / "effects.json"
 MESH_OWNERS_PATH = DATA_DIR / "mesh_scene_owners.json"
+POWERVIEW_CONFIG_PATH = DATA_DIR / "powerview.json"
 SCHEDULES_PATH = DATA_DIR / "schedules.json"
 WEB_DIR = Path(__file__).resolve().parent
 HTTP_PORT = int(os.environ.get("BT_RADAR_HTTP_PORT", "8080"))
@@ -1135,9 +1137,69 @@ class RadarStore:
         self.classic_hci: str | None = None
         self.classic_idx: int | None = None
         self.scene_owners: dict[str, str | None] = {}
+        self.powerview_home_key: str = ""
         self._load_scene_owners()
+        self._load_powerview_config()
         self._load_all()
         self._redecode_persisted()
+
+    def _load_powerview_config(self) -> None:
+        if POWERVIEW_CONFIG_PATH.is_file():
+            try:
+                raw = json.loads(POWERVIEW_CONFIG_PATH.read_text())
+                if isinstance(raw, dict) and raw.get("home_key"):
+                    key_bytes = parse_home_key(str(raw["home_key"]))
+                    self.powerview_home_key = key_bytes.hex()
+            except Exception as e:
+                log.warning("Could not load PowerView config: %s", e)
+
+    def set_powerview_home_key(self, raw_key: str) -> dict[str, Any]:
+        s = str(raw_key or "").strip()
+        with self.lock:
+            if not s:
+                self.powerview_home_key = ""
+            else:
+                key_bytes = parse_home_key(s)
+                self.powerview_home_key = key_bytes.hex()
+            try:
+                POWERVIEW_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+                POWERVIEW_CONFIG_PATH.write_text(json.dumps({"home_key": self.powerview_home_key}, indent=2))
+                try:
+                    os.chmod(POWERVIEW_CONFIG_PATH, 0o600)
+                except OSError:
+                    pass
+            except Exception as e:
+                log.warning("Could not save PowerView config: %s", e)
+            return self.get_powerview_status()
+
+    def get_powerview_status(self) -> dict[str, Any]:
+        with self.lock:
+            hk = self.powerview_home_key
+            shades = [
+                d for d in self.devices.values()
+                if not d.get("hidden")
+                and (
+                    (d.get("details") or {}).get("controllable_profile") == "powerview_shade"
+                    or (d.get("vendor") or "") == "Hunter Douglas"
+                    or (d.get("name") or "").upper().startswith("ARI:")
+                )
+            ]
+            home_ids = sorted({
+                str(((d.get("details") or {}).get("shade") or {}).get("home_id_hex"))
+                for d in shades
+                if ((d.get("details") or {}).get("shade") or {}).get("home_id_hex")
+            })
+            encrypted_any = any(
+                bool(((d.get("details") or {}).get("shade") or {}).get("encrypted", True))
+                for d in shades
+            )
+            return {
+                "configured": bool(len(hk) == 32),
+                "masked_key": f"{hk[:4]}…{hk[-4:]}" if len(hk) == 32 else "",
+                "shade_count": len(shades),
+                "encrypted": encrypted_any,
+                "home_ids": home_ids,
+            }
 
     def _load_scene_owners(self) -> None:
         if MESH_OWNERS_PATH.is_file():
@@ -1239,11 +1301,16 @@ class RadarStore:
                     d["device_type"] = dec["device_type"]
                     det.pop("is_tracker", None)
                     changed = True
-                if dec["device_type"] and (not d["device_type"] or d["device_type"] == "SwitchBot Device"):
+                if dec["device_type"] and (
+                    not d["device_type"]
+                    or d["device_type"] in ("SwitchBot Device", "Hunter Douglas PowerView Shade", "104", "105")
+                ):
                     d["device_type"] = dec["device_type"]
                     changed = True
-                for k in ("controllable_profile", "connectable"):
+                for k in ("controllable_profile", "connectable", "shade", "battery_pct"):
                     if dec["details"].get(k) and det.get(k) != dec["details"].get(k):
+                        if k == "controllable_profile" and det.get(k) and det.get(k) != "gatt_writable":
+                            continue
                         det[k] = dec["details"][k]
                         changed = True
                 # Preserve gatt_writable if already probed with writable chars
@@ -1770,6 +1837,8 @@ async def _gatt_probe_async(mac: str, adapter: str, timeout: float = 10.0) -> di
             su = svc.uuid.lower()
             if su == SILABS_LIGHT_SVC_UUID:
                 detected_profile = detected_profile or "silabs_light"
+            elif su == POWERVIEW_SVC_UUID:
+                detected_profile = detected_profile or "powerview_shade"
             elif su == HATCH_CTRL_SVC_UUID:
                 detected_profile = detected_profile or "hatch"
             elif su.startswith("00001802-"):
@@ -2113,6 +2182,14 @@ def execute_device_command(store: RadarStore, coord: BLECoordinator, mac: str, a
                 await client.write_gatt_char(IMMEDIATE_ALERT_UUID, data, response=False)
                 return {"ok": True, "action": action, "uuid": IMMEDIATE_ALERT_UUID, "sent_hex": data.hex()}
 
+            if action.startswith("powerview_"):
+                d_obj = store.devices.get(mac) or {}
+                shade_meta = ((d_obj.get("details") or {}).get("shade") or {}) if d_obj else {}
+                pv_params = dict(params)
+                if not pv_params.get("home_key") and store.powerview_home_key:
+                    pv_params["home_key"] = store.powerview_home_key
+                return await execute_powerview_gatt(client, action, pv_params, shade_meta=shade_meta)
+
             return {"ok": False, "error": f"Unknown action: {action}"}
         finally:
             await _safe_disconnect(client)
@@ -2353,9 +2430,93 @@ def _list_fancylink_lights(store: RadarStore) -> list[dict[str, Any]]:
     return lights
 
 
+def _list_powerview_shades(store: RadarStore) -> list[dict[str, Any]]:
+    devs = store.list_devices(controllable_only=False, limit=500)
+    shades = [
+        d for d in devs
+        if d.get("controllable_profile") == "powerview_shade"
+        or (d.get("vendor") or "") == "Hunter Douglas"
+        or (d.get("name") or "").upper().startswith("ARI:")
+    ]
+    shades.sort(key=lambda d: ((d.get("label") or d.get("name") or "").lower(), d["mac"]))
+    return shades
+
+
+def _inject_powerview_params(store: RadarStore, mac: str, body: dict[str, Any]) -> dict[str, Any]:
+    out = dict(body)
+    d = store.devices.get(mac.upper()) or {}
+    shade_meta = ((d.get("details") or {}).get("shade") or {}) if d else {}
+    if not out.get("home_key") and store.powerview_home_key:
+        out["home_key"] = store.powerview_home_key
+    if "encrypted" not in out and "encrypted" in shade_meta:
+        out["encrypted"] = bool(shade_meta["encrypted"])
+    if "current_position" not in out and shade_meta.get("position_pct") is not None:
+        out["current_position"] = shade_meta["position_pct"]
+    if "reset_clock" not in out and shade_meta.get("reset_clock"):
+        out["reset_clock"] = True
+    return out
+
+
+def _run_all_shades_command(store: RadarStore, coord: BLECoordinator, body: dict[str, Any]) -> dict[str, Any]:
+    action = str(body.get("action") or "powerview_open").strip()
+    if not action.startswith("powerview_"):
+        action = f"powerview_{action}"
+    shades = _list_powerview_shades(store)
+    if not shades:
+        return {"ok": False, "error": "No Hunter Douglas PowerView shades discovered in mesh", "total": 0, "ok_count": 0, "results": []}
+
+    if not store.powerview_home_key and any(((s.get("details") or {}).get("shade") or {}).get("encrypted", True) for s in shades):
+        return {
+            "ok": False,
+            "needs_home_key": True,
+            "error": "Shades are encrypted (PowerView Home 0xa126) — paste your 32-hex HomeKey in Shades settings first.",
+            "total": len(shades),
+            "ok_count": 0,
+            "results": [],
+        }
+
+    def _one(d: dict[str, Any]) -> dict[str, Any]:
+        mac = d["mac"]
+        cmd_body = dict(body)
+        cmd_body["action"] = action
+        res = _dispatch_light_command(store, coord, mac, cmd_body)
+        return {"mac": mac, "label": d.get("label") or d.get("name") or mac, **res}
+
+    # Limit concurrency to 2 so single-radio satellites serialize cleanly without GATT timeouts
+    with ThreadPoolExecutor(max_workers=min(2, len(shades))) as ex:
+        results = list(ex.map(_one, shades))
+
+    ok_count = sum(1 for r in results if r.get("ok"))
+    return {
+        "ok": ok_count == len(shades),
+        "action": action,
+        "ok_count": ok_count,
+        "total": len(shades),
+        "results": results,
+    }
+
+
 def _dispatch_light_command(store: RadarStore, coord: BLECoordinator, mac: str, body: dict[str, Any]) -> dict[str, Any]:
     mac = mac.upper()
     action = str(body.get("action", ""))
+    if action.startswith("powerview_"):
+        pv_body = _inject_powerview_params(store, mac, body)
+        if pv_body.get("encrypted", True) and not pv_body.get("home_key"):
+            return {
+                "ok": False,
+                "action": action,
+                "mac": mac,
+                "needs_home_key": True,
+                "error": "Shade is encrypted (PowerView Home 0xa126) — configure your 32-hex HomeKey first.",
+            }
+        return _execute_with_failover(
+            store, coord, mac, pv_body.get("node"),
+            local_fn=lambda: execute_device_command(store, coord, mac, action, pv_body),
+            sat_path=f"/command/{urllib.parse.quote(mac)}",
+            body=pv_body,
+            timeout=35.0,
+            max_nodes=3,
+        )
     if action in ("silabs_light_xmas_stop", "silabs_light_scene_stop"):
         store.set_scene_owner(mac, None)
         _stop_effect_on_other_nodes(store, coord, mac, keep_node=None)
@@ -2731,7 +2892,11 @@ def make_handler(store: RadarStore, coord: BLECoordinator, sched_mgr: ScheduleMa
                                 zb = dict(s["zigbee"])
                                 break
                 st["zigbee"] = zb or {"enabled": False, "online": False}
+                st["powerview"] = store.get_powerview_status()
                 self._send_json(st)
+                return
+            if path == "/api/shades/config":
+                self._send_json(store.get_powerview_status())
                 return
             if path == "/api/zigbee/status":
                 if coord.zigbee is not None:
@@ -2902,6 +3067,17 @@ def make_handler(store: RadarStore, coord: BLECoordinator, sched_mgr: ScheduleMa
                 return
             if path == "/api/scene/all":
                 res = _run_all_lights_scene(store, coord, body)
+                self._send_json(res)
+                return
+            if path == "/api/shades/config":
+                try:
+                    st = store.set_powerview_home_key(str(body.get("home_key") or ""))
+                    self._send_json({"ok": True, "powerview": st})
+                except ValueError as e:
+                    self._send_json({"ok": False, "error": str(e)}, 400)
+                return
+            if path == "/api/shades/all":
+                res = _run_all_shades_command(store, coord, body)
                 self._send_json(res)
                 return
             if path == "/api/notify":

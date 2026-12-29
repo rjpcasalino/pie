@@ -2,13 +2,18 @@
 let
   btPython = pkgs.python3.withPackages (ps: with ps; [
     bleak
+    zigpy
+    zigpy-znp
+    zha-quirks
   ]);
 
   btRadarSrc = pkgs.runCommand "bt-radar-src" { } ''
     mkdir -p $out
     cp ${./bt/bt_radar.py} $out/bt_radar.py
     cp ${./bt/decoders.py} $out/decoders.py
+    cp ${./bt/powerview.py} $out/powerview.py
     cp ${./bt/scenes.py} $out/scenes.py
+    cp ${./bt/zigbee_bridge.py} $out/zigbee_bridge.py
     cp ${./bt/index.html} $out/index.html
     cp -r ${./bt/web-dist} $out/web-dist
   '';
@@ -58,10 +63,11 @@ in
     pkgs.broadcom-bt-firmware
   ];
 
-  # Prevent Pi 3B dwc2 USB autosuspend from dropping the BT USB dongles
+  # Prevent Pi 3B dwc2 USB autosuspend from dropping the BT or Zigbee USB dongles
   services.udev.extraRules = ''
     ACTION=="add", SUBSYSTEM=="usb", ATTR{idVendor}=="0b05", ATTR{idProduct}=="190e", TEST=="power/control", ATTR{power/control}="on"
     ACTION=="add", SUBSYSTEM=="usb", ATTR{idVendor}=="0b05", ATTR{idProduct}=="17cb", TEST=="power/control", ATTR{power/control}="on"
+    ACTION=="add", SUBSYSTEM=="usb", ATTR{idVendor}=="10c4", ATTR{idProduct}=="ea60", TEST=="power/control", ATTR{power/control}="on"
   '';
 
   # BlueZ Bluetooth stack with Experimental features (AdvMonitor, RSSI, TX power)
@@ -103,7 +109,11 @@ in
     if [ "$(cat /sys/class/net/eth0/carrier 2>/dev/null || echo 0)" = "1" ]; then
       ${pkgs.iproute2}/bin/ip addr del 192.168.12.103/24 dev wlan0 2>/dev/null || true
       ${pkgs.iproute2}/bin/ip -6 addr del 2001:470:b:68e::103/64 dev wlan0 2>/dev/null || true
+      ${pkgs.iproute2}/bin/ip addr replace 192.168.12.103/24 dev eth0 2>/dev/null || true
+      ${pkgs.iproute2}/bin/ip -6 addr replace 2001:470:b:68e::103/64 dev eth0 2>/dev/null || true
     elif [ "$(cat /sys/class/net/wlan0/carrier 2>/dev/null || echo 0)" = "1" ]; then
+      ${pkgs.iproute2}/bin/ip addr del 192.168.12.103/24 dev eth0 2>/dev/null || true
+      ${pkgs.iproute2}/bin/ip -6 addr del 2001:470:b:68e::103/64 dev eth0 2>/dev/null || true
       ${pkgs.iproute2}/bin/ip addr replace 192.168.12.103/24 dev wlan0 2>/dev/null || true
       ${pkgs.iproute2}/bin/ip -6 addr replace 2001:470:b:68e::103/64 dev wlan0 2>/dev/null || true
     fi
@@ -146,6 +156,7 @@ in
     path = with pkgs; [ bluez coreutils ];
     environment = {
       PYTHONUNBUFFERED = "1";
+      BT_TIMEZONE = "America/Los_Angeles";
       BT_RADAR_DATA_DIR = "/var/lib/bt-radar";
       BT_RADAR_OUI_FILE = "${pkgs.hwdata}/share/hwdata/oui.txt";
       BT_RADAR_HTTP_PORT = "8080";
@@ -153,6 +164,8 @@ in
       BT_RADAR_REDIRECT_PORT = "80";
       BT_RADAR_TLS_CERT = "/etc/ssl/ca/wildcard.fullchain.crt";
       BT_RADAR_TLS_KEY = "/etc/ssl/ca/wildcard.key";
+      BT_RADAR_ZIGBEE_PORT = "/dev/serial/by-id/usb-ITead_Sonoff_Zigbee_3.0_USB_Dongle_Plus_748c3fb30475f011b474a32f1045c30f-if00-port0";
+      BT_RADAR_ZIGBEE_CHANNEL = "11";
     };
     serviceConfig = {
       ExecStartPre = "${pkgs.coreutils}/bin/sleep 3";
@@ -162,7 +175,7 @@ in
       Restart = "always";
       RestartSec = 5;
       LimitNOFILE = 65536;
-      MemoryMax = "256M";
+      MemoryMax = "512M";
     };
   };
 
