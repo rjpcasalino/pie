@@ -2,7 +2,6 @@ import React, { useState } from "react";
 import {
   View,
   Text,
-  TextInput,
   StyleSheet,
   ScrollView,
   TouchableOpacity,
@@ -20,8 +19,6 @@ export default function ControlsScreen() {
   const isWide = width >= 880;
   const {
     devices,
-    zigbee,
-    powerview,
     scenes,
     schedules,
     syncMode,
@@ -33,40 +30,23 @@ export default function ControlsScreen() {
     allFancyLinkWarmWhite,
     flashNotify,
     toggleSchedule,
-    permitZigbeeJoin,
-    removeZigbeeDevice,
-    savePowerViewKey,
-    allShadesCommand,
   } = useRadar();
   const [bulkBusy, setBulkBusy] = useState("");
-  const [shadeBulkBusy, setShadeBulkBusy] = useState("");
-  const [showKeyEditor, setShowKeyEditor] = useState(false);
-  const [keyInput, setKeyInput] = useState("");
-  const [keySaving, setKeySaving] = useState(false);
-  const [zbBusy, setZbBusy] = useState(false);
-
-  const isShade = (d) =>
-    d.controllable_profile === "powerview_shade" ||
-    (d.vendor || "").includes("Hunter Douglas") ||
-    (d.name || "").toUpperCase().startsWith("ARI:");
 
   const controllable = devices.filter(
-    (d) => !d.hidden && d.controllable_profile && d.controllable_profile !== "gatt_writable" && !isShade(d)
+    (d) => !d.hidden && d.controllable_profile && d.controllable_profile !== "gatt_writable"
   );
-  // Deterministic order (pinned -> profile -> label/name -> MAC) so cards NEVER jump when RSSI fluctuates
+  // Put FancyLink lights first, then Hatch, SwitchBot, Govee
   const rank = { silabs_light: 0, hatch: 1, switchbot: 2, govee: 3, immediate_alert: 4 };
-  const stableKey = (d) => `${(d.label || d.name || "").toLowerCase()}\u0000${(d.mac || "").toUpperCase()}`;
   controllable.sort(
     (a, b) =>
-      (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) ||
       (rank[a.controllable_profile] ?? 9) - (rank[b.controllable_profile] ?? 9) ||
-      stableKey(a).localeCompare(stableKey(b))
+      (b.rssi_last ?? -120) - (a.rssi_last ?? -120)
   );
 
-  const shades = devices
-    .filter((d) => !d.hidden && isShade(d))
-    .map((d) => (d.controllable_profile === "powerview_shade" ? d : { ...d, controllable_profile: "powerview_shade" }))
-    .sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || stableKey(a).localeCompare(stableKey(b)));
+  const shades = devices.filter(
+    (d) => !d.hidden && ((d.vendor || "").includes("Hunter Douglas") || (d.name || "").startsWith("ARI:"))
+  );
 
   const activeAllScene = (() => {
     const running = controllable
@@ -100,7 +80,7 @@ export default function ControlsScreen() {
       <View style={styles.header}>
         <Text style={styles.title}>⚡ Smart Home Controls</Text>
         <Text style={styles.sub}>
-          Direct local BLE &amp; Zigbee 3.0 control across all mesh nodes — no cloud required.
+          Direct local BLE control across all mesh nodes — no cloud required.
         </Text>
         <View style={styles.bulkRow}>
           <TouchableOpacity
@@ -167,56 +147,6 @@ export default function ControlsScreen() {
         />
       </View>
 
-      {zigbee && zigbee.enabled ? (
-        <View style={styles.shadesCard}>
-          <View style={styles.schedRow}>
-            <Text style={styles.secTitle}>
-              🐝 ZIGBEE 3.0 COORDINATOR ({(zigbee.node || "bufflehead").toUpperCase()} · CH {zigbee.channel ?? 25})
-            </Text>
-            <Text style={[styles.schedBadge, zigbee.online ? styles.schedOn : styles.schedOff]}>
-              {zigbee.online
-                ? zigbee.permit_join_remaining > 0
-                  ? `PAIRING ${zigbee.permit_join_remaining}s`
-                  : `ONLINE · ${zigbee.device_count ?? 0} PAIRED`
-                : "OFFLINE"}
-            </Text>
-          </View>
-          <Text style={styles.shadesSub}>
-            {zigbee.online
-              ? "Click Pair, then power-cycle your Zigbee bulb 5× ON/OFF (1–2s apart) until it flashes. Paired bulbs appear in Smart Home Controls automatically."
-              : `Coordinator initializing or offline${zigbee.error ? `: ${zigbee.error}` : ""}`}
-          </Text>
-          <View style={styles.bulkRow}>
-            <TouchableOpacity
-              style={[
-                styles.bulkBtn,
-                zigbee.permit_join_remaining > 0 ? styles.bulkDanger : styles.bulkWarm,
-                (!zigbee.online || zbBusy) && { opacity: 0.6 },
-              ]}
-              disabled={!zigbee.online || zbBusy}
-              onPress={async () => {
-                setZbBusy(true);
-                try {
-                  await permitZigbeeJoin(zigbee.permit_join_remaining > 0 ? 0 : 120);
-                } finally {
-                  setZbBusy(false);
-                }
-              }}
-            >
-              {zbBusy ? (
-                <ActivityIndicator size="small" color="#0b1020" />
-              ) : (
-                <Text style={zigbee.permit_join_remaining > 0 ? styles.bulkDangerText : styles.bulkWarmText}>
-                  {zigbee.permit_join_remaining > 0
-                    ? `⏹ Stop Pairing (${zigbee.permit_join_remaining}s)`
-                    : "📡 Pair Zigbee Device (120s)"}
-                </Text>
-              )}
-            </TouchableOpacity>
-          </View>
-        </View>
-      ) : null}
-
       {controllable.length === 0 ? (
         <View style={styles.emptyCard}>
           <Text style={styles.emptyText}>
@@ -235,7 +165,7 @@ export default function ControlsScreen() {
                       {d.label || d.name || d.device_type || d.mac}
                     </Text>
                     <Text style={styles.devMeta} numberOfLines={1}>
-                      {d.transport === "Zigbee" ? "🐝 Zigbee" : `⚡ ${ctrlLabel(d)}`} · 📡 {node} ·{" "}
+                      ⚡ {ctrlLabel(d)} · 📡 {node} ·{" "}
                       <Text style={{ color: rssiColor(d.rssi_last) }}>
                         {d.rssi_last != null ? `${d.rssi_last} dBm` : "--"}
                       </Text>{" "}
@@ -281,135 +211,34 @@ export default function ControlsScreen() {
       ) : null}
 
       {shades.length > 0 ? (
-        <View style={styles.shadesSection}>
-          <View style={styles.shadesHeaderCard}>
-            <View style={styles.schedRow}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.title}>🪟 Hunter Douglas PowerView Shades ({shades.length})</Text>
-                <Text style={styles.sub}>
-                  Live position, vane tilt &amp; battery via passive BLE advertisements · Direct local GATT motor control.
-                </Text>
-              </View>
-              <TouchableOpacity
-                style={[
-                  styles.keyBadgeBtn,
-                  powerview && powerview.configured ? styles.schedOn : styles.keyBadgeWarn,
-                ]}
-                onPress={() => setShowKeyEditor((v) => !v)}
-              >
-                <Text
-                  style={[
-                    styles.keyBadgeText,
-                    { color: powerview && powerview.configured ? COLORS.greenText : COLORS.amberText },
-                  ]}
-                >
-                  {powerview && powerview.configured
-                    ? `🔑 KEY ${powerview.masked_key}`
-                    : "🔒 SET HOME KEY"}
-                </Text>
-              </TouchableOpacity>
-            </View>
-
-            {showKeyEditor || !(powerview && powerview.configured) ? (
-              <View style={styles.keyEditorBox}>
-                <Text style={styles.keyHelpText}>
-                  {powerview && powerview.configured
-                    ? `Active HomeKey: ${powerview.masked_key} (Home ${(powerview.home_ids && powerview.home_ids[0]) || "0xa126"}). Paste a new 32-hex key to replace, or save empty to clear.`
-                    : `Shades belong to PowerView Home ${(powerview && powerview.home_ids && powerview.home_ids[0]) || "0xa126"}. Paste your 32-hex HomeKey (or \\xNN format) once to unlock Open / Close / Tilt across all ${shades.length} shades:`}
-                </Text>
-                <View style={styles.keyInputRow}>
-                  <TextInput
-                    style={styles.keyInput}
-                    value={keyInput}
-                    onChangeText={setKeyInput}
-                    placeholder="0123456789abcdef0123456789abcdef"
-                    placeholderTextColor={COLORS.dim}
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                  />
-                  <TouchableOpacity
-                    style={[styles.keySaveBtn, keySaving && { opacity: 0.6 }]}
-                    disabled={keySaving}
-                    onPress={async () => {
-                      setKeySaving(true);
-                      try {
-                        const res = await savePowerViewKey(keyInput);
-                        if (res && res.ok) {
-                          setKeyInput("");
-                          setShowKeyEditor(false);
-                        }
-                      } finally {
-                        setKeySaving(false);
-                      }
-                    }}
-                  >
-                    {keySaving ? (
-                      <ActivityIndicator size="small" color="#0b1020" />
-                    ) : (
-                      <Text style={styles.bulkWarmText}>Save Key</Text>
-                    )}
-                  </TouchableOpacity>
-                </View>
-              </View>
-            ) : null}
-
-            <View style={styles.bulkRow}>
-              {[
-                { key: "open", label: "▲ Open All Shades", action: "powerview_open", style: styles.bulkWarm, textStyle: styles.bulkWarmText },
-                { key: "half", label: "🪟 All 50%", action: "powerview_position", extra: { position: 50 }, style: styles.bulkFlash, textStyle: styles.bulkSubText },
-                { key: "stop", label: "⏹ Stop All", action: "powerview_stop", style: styles.bulkDanger, textStyle: styles.bulkDangerText },
-                { key: "close", label: "▼ Close All Shades", action: "powerview_close", style: styles.bulkOff, textStyle: styles.bulkSubText },
-              ].map((b) => (
-                <TouchableOpacity
-                  key={b.key}
-                  style={[styles.bulkBtn, b.style, !!shadeBulkBusy && { opacity: 0.6 }]}
-                  disabled={!!shadeBulkBusy}
-                  onPress={async () => {
-                    setShadeBulkBusy(b.key);
-                    try {
-                      await allShadesCommand(b.action, b.extra || {});
-                    } finally {
-                      setShadeBulkBusy("");
-                    }
-                  }}
-                >
-                  {shadeBulkBusy === b.key ? (
-                    <ActivityIndicator size="small" color={b.textStyle.color} />
-                  ) : (
-                    <Text style={b.textStyle}>{b.label}</Text>
-                  )}
-                </TouchableOpacity>
-              ))}
-            </View>
-          </View>
-
-          <View style={[styles.grid, isWide && styles.gridWide]}>
+        <View style={styles.shadesCard}>
+          <Text style={styles.secTitle}>🪟 HUNTER DOUGLAS POWERVIEW SHADES (TELEMETRY)</Text>
+          <Text style={styles.shadesSub}>
+            Battery &amp; signal readable over BLE (motor control requires PowerView AES Home Key).
+          </Text>
+          <View style={styles.shadesGrid}>
             {shades.map((s) => {
               const sh = (s.details && s.details.shade) || {};
-              const node = s.best_node || "rex";
+              const bat =
+                sh.battery_pct !== undefined
+                  ? sh.battery_pct
+                  : s.details && s.details.probe && s.details.probe.battery_pct;
+              const pos = sh.position_pct !== undefined ? `${Math.round(sh.position_pct)}% open` : null;
               return (
-                <View key={s.mac} style={[styles.devCard, isWide && styles.devCardWide]}>
-                  <TouchableOpacity style={styles.devHead} onPress={() => setSelectedMac(s.mac)}>
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.devTitle} numberOfLines={1}>
-                        {s.label || s.name || s.mac}
-                      </Text>
-                      <Text style={styles.devMeta} numberOfLines={1}>
-                        🪟 {sh.model_name || s.device_type || "PowerView Shade"} · 📡 {node} ·{" "}
-                        <Text style={{ color: rssiColor(s.rssi_last) }}>
-                          {s.rssi_last != null ? `${s.rssi_last} dBm` : "--"}
-                        </Text>{" "}
-                        · {fmtAge(s.last_seen)}
-                      </Text>
-                      <Text style={styles.macText}>
-                        {s.mac}
-                        {s.name && s.label ? ` · ${s.name}` : ""}
-                      </Text>
-                    </View>
-                    <Text style={styles.detailsLink}>Rename / Details ›</Text>
-                  </TouchableOpacity>
-                  <DeviceControls device={s} />
-                </View>
+                <TouchableOpacity
+                  key={s.mac}
+                  style={styles.shadeChip}
+                  onPress={() => setSelectedMac(s.mac)}
+                >
+                  <Text style={styles.shadeName}>
+                    {s.label || `${s.name || s.mac} · ${s.device_type || "Hunter Douglas Aria Soft Blinds"}`}
+                  </Text>
+                  <Text style={styles.shadeMeta}>
+                    📡 {s.best_node || "rex"} · {s.rssi_last ?? "--"} dBm
+                    {pos ? ` · 🪟 ${pos}` : ""}
+                    {bat !== undefined ? ` · 🔋 ${bat}%` : ""}
+                  </Text>
+                </TouchableOpacity>
               );
             })}
           </View>
@@ -510,55 +339,4 @@ const styles = StyleSheet.create({
   },
   shadeName: { color: COLORS.text, fontWeight: "700", fontSize: 13.5 },
   shadeMeta: { color: COLORS.muted, fontSize: 11.5, marginTop: 2 },
-  shadesSection: { gap: 14 },
-  shadesHeaderCard: {
-    backgroundColor: COLORS.panel,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: 16,
-    padding: 15,
-    gap: 10,
-  },
-  keyBadgeBtn: {
-    paddingHorizontal: 11,
-    paddingVertical: 6,
-    borderRadius: 9,
-    borderWidth: 1,
-  },
-  keyBadgeWarn: {
-    backgroundColor: COLORS.amberBg,
-    borderColor: COLORS.amberBorder,
-  },
-  keyBadgeText: { fontSize: 11.5, fontWeight: "800" },
-  keyEditorBox: {
-    backgroundColor: COLORS.panelDeep,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: 12,
-    padding: 12,
-    gap: 8,
-  },
-  keyHelpText: { color: COLORS.muted, fontSize: 12, lineHeight: 17 },
-  keyInputRow: { flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" },
-  keyInput: {
-    flex: 1,
-    minWidth: 220,
-    minHeight: 40,
-    backgroundColor: COLORS.panel,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: 9,
-    paddingHorizontal: 11,
-    color: COLORS.text,
-    fontFamily: "monospace",
-    fontSize: 13,
-  },
-  keySaveBtn: {
-    minHeight: 40,
-    paddingHorizontal: 16,
-    borderRadius: 9,
-    backgroundColor: COLORS.amber,
-    alignItems: "center",
-    justifyContent: "center",
-  },
 });

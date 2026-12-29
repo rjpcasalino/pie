@@ -35,7 +35,6 @@ except Exception:
     OrPattern = None  # type: ignore[assignment]
     AdvertisementDataType = None  # type: ignore[assignment]
 
-from powerview import POWERVIEW_SVC_UUID, execute_powerview_gatt
 from scenes import (
     SCENES,
     SILABS_LIGHT_STATE_UUID,
@@ -793,8 +792,6 @@ class SatelliteAgent:
                     su = svc.uuid.lower()
                     if su == SILABS_LIGHT_SVC_UUID:
                         detected_profile = detected_profile or "silabs_light"
-                    elif su == POWERVIEW_SVC_UUID:
-                        detected_profile = detected_profile or "powerview_shade"
                     elif su == HATCH_CTRL_SVC_UUID:
                         detected_profile = detected_profile or "hatch"
                     elif su.startswith("00001802-"):
@@ -995,10 +992,6 @@ class SatelliteAgent:
                     data = bytes([lvl])
                     await client.write_gatt_char(IMMEDIATE_ALERT_UUID, data, response=False)
                     return {"ok": True, "node": self.node, "action": action, "uuid": IMMEDIATE_ALERT_UUID, "sent_hex": data.hex()}
-                if action.startswith("powerview_"):
-                    res = await execute_powerview_gatt(client, action, params)
-                    res["node"] = self.node
-                    return res
                 return {"ok": False, "node": self.node, "error": f"Unknown action: {action}"}
             finally:
                 await _safe_disconnect(client)

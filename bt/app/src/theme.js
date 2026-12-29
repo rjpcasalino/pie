@@ -64,7 +64,6 @@ export function ctrlLabel(d) {
   if (p === "switchbot") return "SwitchBot";
   if (p === "govee") return "Govee Light";
   if (p === "silabs_light") return "FancyLink Light";
-  if (p === "powerview_shade") return "PowerView Shade";
   if (p === "hatch") return "Hatch Rest";
   if (p === "immediate_alert") return "Beep Alert";
   if (p === "gatt_writable") return `GATT Writable (${d.writable_count || "?"})`;
@@ -75,20 +74,6 @@ export function summarizeDetails(d) {
   const det = (d && d.details) || {};
   const parts = [];
   if (d.device_type) parts.push(d.device_type);
-  if (det.shade) {
-    const sh = det.shade;
-    if (sh.position_pct !== undefined) {
-      parts.push(
-        sh.is_opening
-          ? `Opening (${Math.round(sh.position_pct)}%)`
-          : sh.is_closing
-          ? `Closing (${Math.round(sh.position_pct)}%)`
-          : `${Math.round(sh.position_pct)}% Open`
-      );
-    }
-    if (sh.has_tilt && sh.tilt_pct !== undefined) parts.push(`Tilt ${sh.tilt_pct}%`);
-    if (sh.battery_pct !== undefined) parts.push(`Bat ${sh.battery_pct}%`);
-  }
   if (det.probe && det.probe.model && !parts.includes(det.probe.model)) {
     parts.push(det.probe.model);
   }

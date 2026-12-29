@@ -7,7 +7,71 @@ import re
 import struct
 from typing import Any
 
-from powerview import decode_powerview_mfg
+POWERVIEW_SHADE_TYPES: dict[int, str] = {
+    1: "Designer Roller",
+    4: "Roman",
+    5: "Bottom Up",
+    6: "Duette",
+    7: "Top Down",
+    8: "Duette TDBU",
+    9: "Duette DuoLite TDBU",
+    10: "Duette SkyLift",
+    18: "Pirouette",
+    19: "Provenance Woven Wood",
+    23: "Silhouette",
+    31: "Vignette",
+    32: "Vignette",
+    33: "Duette Architella TDBU",
+    38: "Silhouette Duolite",
+    39: "Parkland",
+    40: "Everwood Blinds",
+    42: "Roller Blind",
+    43: "Facette",
+    44: "Twist",
+    47: "Pleated TDBU",
+    49: "AC Roller",
+    51: "Venetian Tilt",
+    52: "Banded Shades",
+    53: "Sonnette",
+    62: "Venetian Tilt",
+    65: "Vignette Duolite",
+    66: "Palm Beach Shutters",
+    72: "Silhouette",
+    74: "Luminette Left",
+    75: "Luminette Right",
+    79: "Duolite Lift",
+    84: "Vignette",
+    95: "Aura Illuminated",
+    100: "Venetian Wood Blinds",
+    103: "Designer Banded Tilt",
+    104: "Aria Soft Blinds",
+    105: "Aria Soft Blinds",
+    108: "Duette DuoMotion",
+}
+
+
+def _decode_powerview_v2(payload: bytes) -> dict[str, Any] | None:
+    if len(payload) != 9:
+        return None
+    home_id = int.from_bytes(payload[0:2], "little")
+    type_id = int(payload[2])
+    flags = payload[3] & 0x03
+    pos1_raw = ((payload[4] & 0x0F) << 6) | ((payload[3] >> 2) & 0x3F)
+    pos1_pct = round(pos1_raw / 10.0, 1)
+    tilt_pct = int(payload[7])
+    bat_map = {3: 100, 2: 50, 1: 20, 0: 0}
+    battery_pct = bat_map.get((payload[8] >> 6) & 0x03, 100)
+    model_name = POWERVIEW_SHADE_TYPES.get(type_id, f"PowerView Shade (Type {type_id})")
+    return {
+        "home_id_hex": f"0x{home_id:04x}",
+        "type_id": type_id,
+        "model_name": model_name,
+        "position_pct": pos1_pct,
+        "tilt_pct": tilt_pct,
+        "is_opening": flags == 0x02,
+        "is_closing": flags == 0x01,
+        "battery_pct": battery_pct,
+    }
 
 # Bluetooth SIG Company Identifiers (common consumer, audio, IoT, auto, medical, smart home vendors)
 COMPANY_IDS: dict[int, str] = {
@@ -707,8 +771,7 @@ def decode_ble_advertisement(
                 vendor = "Hunter Douglas"
                 protocols.append("PowerView Gen 3")
                 category = "Smart Home"
-                controllable_profile = "powerview_shade"
-                pv = decode_powerview_mfg(payload)
+                pv = _decode_powerview_v2(payload)
                 if pv:
                     details["shade"] = pv
                     details["battery_pct"] = pv["battery_pct"]
@@ -876,7 +939,6 @@ def decode_ble_advertisement(
         vendor = "Hunter Douglas"
         category = "Smart Home"
         device_type = device_type or "Hunter Douglas PowerView Shade"
-        controllable_profile = controllable_profile or "powerview_shade"
     if "feaf" in short_uuids:
         vendor = "Google (Nest)"
         category = "Smart Home"
@@ -928,8 +990,7 @@ def decode_ble_advertisement(
         if ln.startswith("ari:"):
             vendor = "Hunter Douglas"
             category = "Smart Home"
-            device_type = device_type or "Hunter Douglas PowerView Shade"
-            controllable_profile = controllable_profile or "powerview_shade"
+            device_type = "Hunter Douglas Aria Soft Blinds"
         elif "bweetech" in ln:
             vendor = "Bweetech"
             category = "Smart Home"

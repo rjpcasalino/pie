@@ -131,60 +131,13 @@ export function RadarProvider({ children }) {
         action === "silabs_light_scene_start" ||
         action === "silabs_light_scene_stop" ||
         action === "silabs_light_warm_white" ||
-        action === "silabs_light_off" ||
-        action.startsWith("powerview_")
+        action === "silabs_light_off"
       ) {
         refresh(false);
       }
       return res;
     },
     [hubUrl, refresh]
-  );
-
-  const savePowerViewKey = useCallback(
-    async (homeKey) => {
-      try {
-        const res = await api.updateShadesConfig(hubUrl, homeKey);
-        showToast(
-          res.powerview && res.powerview.configured
-            ? `🔑 PowerView HomeKey saved (${res.powerview.masked_key}). Shades unlocked!`
-            : "PowerView HomeKey cleared."
-        );
-        await refresh(false);
-        return res;
-      } catch (e) {
-        showToast(`HomeKey error: ${e.message}`);
-        return { ok: false, error: e.message };
-      }
-    },
-    [hubUrl, refresh, showToast]
-  );
-
-  const allShadesCommand = useCallback(
-    async (action, extra = {}) => {
-      const labelMap = {
-        powerview_open: "▲ Opening all shades",
-        powerview_close: "▼ Closing all shades",
-        powerview_stop: "⏹ Stopping all shades",
-        powerview_position: `🪟 Setting all shades to ${extra.position ?? 50}%`,
-        powerview_tilt: `🪟 Tilting all shades to ${extra.tilt ?? 50}%`,
-      };
-      showToast(`${labelMap[action] || action}...`);
-      try {
-        const res = await api.runAllShadesCommand(hubUrl, { action, ...extra });
-        showToast(
-          res.ok
-            ? `🪟 Shades: ${res.ok_count ?? 0}/${res.total ?? 0} responded.`
-            : `Shades partial/failed (${res.ok_count ?? 0}/${res.total ?? 0}): ${res.error || "check HomeKey"}`
-        );
-        await refresh(false);
-        return res;
-      } catch (e) {
-        showToast(`Shades error: ${e.message}`);
-        return { ok: false, error: e.message };
-      }
-    },
-    [hubUrl, refresh, showToast]
   );
 
   const allFancyLinkScene = useCallback(
@@ -281,50 +234,12 @@ export function RadarProvider({ children }) {
     }
   }, [hubUrl, refresh, showToast]);
 
-  const permitZigbeeJoin = useCallback(
-    async (seconds = 120) => {
-      try {
-        const res = await api.zigbeePermitJoin(hubUrl, seconds);
-        showToast(
-          res.ok
-            ? seconds > 0
-              ? `📡 Zigbee pairing open for ${seconds}s — power-cycle bulb 5× ON/OFF to pair.`
-              : "Zigbee pairing closed."
-            : `Zigbee pairing error: ${res.error || "unknown"}`
-        );
-        await refresh(false);
-        return res;
-      } catch (e) {
-        showToast(`Zigbee error: ${e.message}`);
-        return { ok: false, error: e.message };
-      }
-    },
-    [hubUrl, refresh, showToast]
-  );
-
-  const removeZigbeeDevice = useCallback(
-    async (ieee) => {
-      try {
-        const res = await api.zigbeeRemoveDevice(hubUrl, ieee);
-        showToast(res.ok ? `Removed Zigbee device ${ieee}.` : `Remove failed: ${res.error || "unknown"}`);
-        await refresh(false);
-        return res;
-      } catch (e) {
-        showToast(`Remove error: ${e.message}`);
-        return { ok: false, error: e.message };
-      }
-    },
-    [hubUrl, refresh, showToast]
-  );
-
   const value = {
     hubUrl,
     setHubUrl,
     pollMs,
     setPollMs,
     stats,
-    zigbee: (stats && stats.zigbee) || null,
-    powerview: (stats && stats.powerview) || null,
     devices,
     isLoading,
     isRefreshing,
@@ -346,10 +261,6 @@ export function RadarProvider({ children }) {
     allFancyLinkXmas,
     flashNotify,
     toggleSchedule,
-    permitZigbeeJoin,
-    removeZigbeeDevice,
-    savePowerViewKey,
-    allShadesCommand,
     runBatchProbe,
     fetchDeviceDetail: (mac) => api.fetchDeviceDetail(hubUrl, mac),
     updateDeviceMeta: async (mac, meta) => {

@@ -2,20 +2,11 @@
 
 let
   cfg = config.services.btSatellite;
-  py = pkgs.python3.withPackages (ps:
-    [ ps.bleak ]
-    ++ lib.optionals (cfg.zigbeePort != null) [
-      ps.zigpy
-      ps.zigpy-znp
-      ps.zha-quirks
-    ]
-  );
+  py = pkgs.python3.withPackages (ps: [ ps.bleak ]);
   btSatelliteSrc = pkgs.runCommand "bt-satellite-src" { } ''
     mkdir -p $out
     cp ${./bt/bt_satellite.py} $out/bt_satellite.py
-    cp ${./bt/powerview.py} $out/powerview.py
     cp ${./bt/scenes.py} $out/scenes.py
-    cp ${./bt/zigbee_bridge.py} $out/zigbee_bridge.py
   '';
   seedScript = pkgs.writeShellScript "bt-satellite-seed" ''
     mkdir -p /var/lib/bt-satellite
@@ -82,18 +73,6 @@ in
       default = null;
       description = "Optional initial effects.json payload seeded once if missing.";
     };
-
-    zigbeePort = lib.mkOption {
-      type = lib.types.nullOr lib.types.str;
-      default = null;
-      description = "Optional serial device path for a TI Z-Stack Zigbee 3.0 coordinator (e.g. SONOFF ZBDongle-P).";
-    };
-
-    zigbeeChannel = lib.mkOption {
-      type = lib.types.int;
-      default = 25;
-      description = "Zigbee 2.4 GHz radio channel (11-26; default 25 avoids Wi-Fi 1/6/11).";
-    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -114,7 +93,6 @@ in
     };
 
     networking.extraHosts = ''
-      2001:470:b:68e::103 bt.home.arpa
       192.168.12.103 bt.home.arpa
     '';
 
@@ -125,14 +103,9 @@ in
       wantedBy = [ "multi-user.target" ];
       after = [ "network-online.target" "bluetooth.service" ];
       wants = [ "network-online.target" "bluetooth.service" ];
-      path = with pkgs; [ bluez coreutils ];
-      environment = {
-        PYTHONUNBUFFERED = "1";
-        BT_TIMEZONE = "America/Los_Angeles";
-      };
       serviceConfig = {
         ExecStartPre = "${seedScript}";
-        ExecStart = "${py}/bin/python3 ${btSatelliteSrc}/bt_satellite.py --node ${lib.escapeShellArg cfg.node} --location ${lib.escapeShellArg cfg.location} --adapter ${lib.escapeShellArg cfg.adapter} --hub ${lib.escapeShellArg cfg.hubUrl} --port ${toString cfg.port} --data-dir /var/lib/bt-satellite${lib.optionalString (cfg.zigbeePort != null) " --zigbee-port ${lib.escapeShellArg cfg.zigbeePort} --zigbee-channel ${toString cfg.zigbeeChannel}"}";
+        ExecStart = "${py}/bin/python3 ${btSatelliteSrc}/bt_satellite.py --node ${lib.escapeShellArg cfg.node} --location ${lib.escapeShellArg cfg.location} --adapter ${lib.escapeShellArg cfg.adapter} --hub ${lib.escapeShellArg cfg.hubUrl} --port ${toString cfg.port} --data-dir /var/lib/bt-satellite";
         Restart = "always";
         RestartSec = 5;
         LimitNOFILE = 65536;
