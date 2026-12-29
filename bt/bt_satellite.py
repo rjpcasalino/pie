@@ -299,6 +299,8 @@ class SatelliteAgent:
         self._effects_dirty: asyncio.Event | None = None
 
         self.ble_packets = 0
+        self.last_hub_ok_ts = time.time()
+        self.hub_isolated_cutoff_sec = float(os.environ.get("BT_HUB_ISOLATED_CUTOFF_SEC", "180.0"))
         self.active_effects: dict[str, dict[str, Any]] = {}
         self._effect_clients: dict[str, BleakClient] = {}
         self._batch_lock = threading.Lock()
@@ -496,6 +498,20 @@ class SatelliteAgent:
                     self._effects_dirty.clear()
 
                 now = time.time()
+                hub_isolated = bool(
+                    self.hub_url
+                    and self.hub_isolated_cutoff_sec > 0
+                    and (now - self.last_hub_ok_ts) > self.hub_isolated_cutoff_sec
+                )
+                if hub_isolated:
+                    # Pause active BLE writes while cut off from bt-radar hub >3m so an isolated
+                    # satellite cannot fight manual OFF/scene changes issued on healthy mesh nodes!
+                    for m in list(clients.keys()):
+                        await _close_client(m)
+                    self._resume_scan()
+                    await asyncio.sleep(2.0)
+                    continue
+
                 # 1. Handle connect-on-demand burst scenes (e.g. circadian, sleep_fade)
                 for m, cfg in list(self.active_effects.items()):
                     if not _is_burst_effect(cfg):
@@ -1050,7 +1066,20 @@ class SatelliteAgent:
                     method="POST",
                 )
                 with urllib.request.urlopen(req, timeout=5.0) as resp:
-                    resp.read()
+                    raw_resp = resp.read()
+                self.last_hub_ok_ts = time.time()
+                try:
+                    hub_ack = json.loads(raw_resp.decode() or "{}")
+                except Exception:
+                    hub_ack = {}
+                for cmac in hub_ack.get("cancel_effects") or []:
+                    cm = str(cmac).upper()
+                    if cm in self.active_effects:
+                        log.info("Hub revoked stale scene on %s; stopping local effect", cm)
+                        try:
+                            self.stop_effect(cm)
+                        except Exception as se:
+                            log.warning("Failed stopping hub-revoked scene on %s: %s", cm, se)
             except Exception as e:
                 now = time.time()
                 if now - last_err_ts > 30.0:

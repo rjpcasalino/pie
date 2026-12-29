@@ -70,6 +70,7 @@ LOCAL_LOCATION = os.environ.get("BT_RADAR_LOCATION", "2nd Floor")
 DATA_DIR = Path(os.environ.get("BT_RADAR_DATA_DIR", "/var/lib/bt-radar"))
 DB_PATH = DATA_DIR / "bt_radar.db"
 EFFECTS_PATH = DATA_DIR / "effects.json"
+MESH_OWNERS_PATH = DATA_DIR / "mesh_scene_owners.json"
 SCHEDULES_PATH = DATA_DIR / "schedules.json"
 WEB_DIR = Path(__file__).resolve().parent
 HTTP_PORT = int(os.environ.get("BT_RADAR_HTTP_PORT", "8080"))
@@ -1133,8 +1134,52 @@ class RadarStore:
         self.ble_hci: str | None = None
         self.classic_hci: str | None = None
         self.classic_idx: int | None = None
+        self.scene_owners: dict[str, str | None] = {}
+        self._load_scene_owners()
         self._load_all()
         self._redecode_persisted()
+
+    def _load_scene_owners(self) -> None:
+        if MESH_OWNERS_PATH.is_file():
+            try:
+                raw = json.loads(MESH_OWNERS_PATH.read_text())
+                if isinstance(raw, dict):
+                    self.scene_owners = {str(k).upper(): (str(v) if v else None) for k, v in raw.items()}
+            except Exception as e:
+                log.warning("Could not load mesh scene owners: %s", e)
+
+    def _save_scene_owners(self) -> None:
+        try:
+            MESH_OWNERS_PATH.parent.mkdir(parents=True, exist_ok=True)
+            MESH_OWNERS_PATH.write_text(json.dumps(self.scene_owners, indent=2))
+        except Exception as e:
+            log.warning("Could not save mesh scene owners: %s", e)
+
+    def set_scene_owner(self, mac: str, owner_node: str | None) -> None:
+        mac = mac.upper()
+        with self.lock:
+            if self.scene_owners.get(mac) != owner_node:
+                self.scene_owners[mac] = owner_node
+                self._save_scene_owners()
+
+    def reconcile_satellite_effects(self, node: str, reported_effects: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+        """Filter out and collect cancel targets for any stale scene reported by a returning satellite."""
+        cancel_macs: list[str] = []
+        accepted: dict[str, Any] = {}
+        with self.lock:
+            for raw_mac, eff in (reported_effects or {}).items():
+                mac = str(raw_mac).upper()
+                if mac in self.scene_owners:
+                    owner = self.scene_owners[mac]
+                    if owner != node:
+                        cancel_macs.append(mac)
+                        continue
+                else:
+                    # Adopt existing active scene on first hub boot when ownership table has no entry yet
+                    self.scene_owners[mac] = node
+                    self._save_scene_owners()
+                accepted[mac] = eff
+        return accepted, cancel_macs
 
     def _load_all(self) -> None:
         with self.lock:
@@ -1318,6 +1363,11 @@ class RadarStore:
         node = str(payload.get("node") or "").strip()
         if not node or node == LOCAL_NODE:
             return {"ok": False, "error": "Invalid satellite node name"}
+        accepted_effects, cancel_effects = self.reconcile_satellite_effects(
+            node, dict(payload.get("active_effects") or {})
+        )
+        if cancel_effects:
+            log.info("Instructing satellite '%s' to cancel stale/unauthorized scenes: %s", node, cancel_effects)
         with self.lock:
             self.satellites[node] = {
                 "node": node,
@@ -1326,7 +1376,7 @@ class RadarStore:
                 "adapter": str(payload.get("adapter") or "hci0"),
                 "ble_packets": int(payload.get("ble_packets") or 0),
                 "scanning": bool(payload.get("scanning", True)),
-                "active_effects": dict(payload.get("active_effects") or {}),
+                "active_effects": accepted_effects,
                 "zigbee": dict(payload.get("zigbee") or {}) if payload.get("zigbee") else None,
                 "last_seen": now,
             }
@@ -1399,7 +1449,7 @@ class RadarStore:
                 node=node,
             )
             count += 1
-        return {"ok": True, "node": node, "ingested": count}
+        return {"ok": True, "node": node, "ingested": count, "cancel_effects": cancel_effects}
 
     def update_meta(self, mac: str, label: str | None = None, pinned: bool | None = None, hidden: bool | None = None) -> dict[str, Any] | None:
         mac = mac.upper()
@@ -2307,10 +2357,13 @@ def _dispatch_light_command(store: RadarStore, coord: BLECoordinator, mac: str, 
     mac = mac.upper()
     action = str(body.get("action", ""))
     if action in ("silabs_light_xmas_stop", "silabs_light_scene_stop"):
+        store.set_scene_owner(mac, None)
         _stop_effect_on_other_nodes(store, coord, mac, keep_node=None)
         return {"ok": True, "action": action, "mac": mac, "routed_node": "mesh"}
     is_scene_start = action in ("silabs_light_xmas_start", "silabs_light_scene_start")
     if action.startswith("silabs_light_") and not is_scene_start:
+        if action != "silabs_light_read":
+            store.set_scene_owner(mac, None)
         _stop_effect_on_other_nodes(store, coord, mac, keep_node=None)
         time.sleep(0.5)
     res = _execute_with_failover(
@@ -2322,7 +2375,9 @@ def _dispatch_light_command(store: RadarStore, coord: BLECoordinator, mac: str, 
         max_nodes=1 if is_scene_start else 3,
     )
     if is_scene_start and res.get("ok"):
-        _stop_effect_on_other_nodes(store, coord, mac, keep_node=res.get("routed_node"))
+        owner = str(res.get("routed_node") or LOCAL_NODE)
+        store.set_scene_owner(mac, owner)
+        _stop_effect_on_other_nodes(store, coord, mac, keep_node=owner)
     return res
 
 
