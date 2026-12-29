@@ -339,7 +339,7 @@
       TUNES_DATA_DIR = "/var/lib/forever-tunes";
       TUNES_FFMPEG = "${pkgs.jellyfin-ffmpeg}/bin/ffmpeg";
       TUNES_FFPROBE = "${pkgs.jellyfin-ffmpeg}/bin/ffprobe";
-      TUNES_MARANTZ_IP = "192.168.12.4";
+      TUNES_MARANTZ_IP = "192.168.12.2";
     };
     serviceConfig = {
       Type = "simple";
@@ -1244,7 +1244,7 @@
             "Marantz NR1510 (zits AVR)" = {
               icon = "mdi-amplifier-#fbbf24";
               href = "https://dash.home.arpa/tv/?id=marantz";
-              description = "192.168.12.4 · Click for Forever Tunes, volume & input";
+              description = "192.168.12.2 (Wired) · Click for Forever Tunes, volume & input";
               widget = {
                 type = "customapi";
                 url = "http://127.0.0.1:61216/api/tvs/marantz";

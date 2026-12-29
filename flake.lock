@@ -131,13 +131,18 @@
     "forever-tunes": {
       "flake": false,
       "locked": {
-        "narHash": "sha256-0p898Zobtcz4jgurpMxeYeYVOJp6CLmebEyLhebW9PI=",
-        "path": "/home/rjpc/git/personal/forever-tunes",
-        "type": "path"
+        "lastModified": 1798584681,
+        "narHash": "sha256-d8B82jX1n5y9C3agCGn7fnpnDvtbH2F8i/N8aiozNFY=",
+        "ref": "main",
+        "rev": "4d4f45607f7b9de20dc19f43d9123f1994fe5173",
+        "revCount": 1,
+        "type": "git",
+        "url": "ssh://forgejo@git.home.arpa/rjpc/forever-tunes.git"
       },
       "original": {
-        "path": "/home/rjpc/git/personal/forever-tunes",
-        "type": "path"
+        "ref": "main",
+        "type": "git",
+        "url": "ssh://forgejo@git.home.arpa/rjpc/forever-tunes.git"
       }
     },
     "git-hooks-nix": {

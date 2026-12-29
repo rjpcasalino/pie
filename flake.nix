@@ -16,6 +16,14 @@
       url = "github:NixOS/nixos-hardware/9685e1092015b8db4417d5fd79f0865fe20c6cd1";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    forever-toons = {
+      url = "git+ssh://forgejo@git.home.arpa/rjpc/forever-toons.git?ref=main";
+      flake = false;
+    };
+    forever-tunes = {
+      url = "git+ssh://forgejo@git.home.arpa/rjpc/forever-tunes.git?ref=main";
+      flake = false;
+    };
   };
 
   outputs =
@@ -23,6 +31,8 @@
     , determinate
     , nixpkgs
     , nixos-hardware
+    , forever-toons
+    , forever-tunes
     ,
     }:
     let
@@ -74,6 +84,7 @@
           ];
         };
         bufflehead = nixpkgs.lib.nixosSystem {
+          specialArgs = { inherit forever-toons forever-tunes; };
           modules = [
             ./bufflehead.nix
             ./bt-satellite.nix

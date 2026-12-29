@@ -6,10 +6,11 @@ Tracks and controls:
   - samsung_q60 : Samsung Q60 55" Bonus Room (192.168.14.80 via rexII, Tizen :8001/:8002 + WoL)
   - samsung_m7  : Samsung M7 32" Smart Monitor (192.168.12.44, Tizen :8001/:8002 + WoL)
   - porthole : Porthole 7" Pi 4B Touch Kiosk (192.168.12.138, SSH + porthole-tv :8097)
-  - marantz  : Marantz NR1510 AVR on zits monitor (192.168.12.4, Telnet :23)
+  - marantz  : Marantz NR1510 AVR on zits monitor (192.168.12.2, Telnet :23)
 """
 
 import asyncio
+import concurrent.futures
 import base64
 import datetime
 import json
@@ -70,6 +71,7 @@ DEVICES = {
         "mac": "70:b1:3d:3b:de:ff",
         "wol_via": "root@rexii.home.arpa",
         "wol_bcast": "192.168.14.255",
+        "wol_iface": "end0",
         "apps": [
             {"id": "OtaTvPlay1.OtaLiveTV", "label": "OTA Live TV"},
             {"id": "ToonsApp01.ForeverToons", "label": "Forever Toons"},
@@ -106,15 +108,17 @@ DEVICES = {
     "marantz": {
         "id": "marantz",
         "name": "Marantz NR1510",
-        "location": "zits Monitor AVR",
+        "location": "2.0 Polk Bookshelf · zits AVR",
         "type": "marantz",
-        "ip": "192.168.12.4",
+        "ip": "192.168.12.2",
         "port": 23,
     },
 }
 
 FIRETV_APP_NAMES = {
     "net.rjpc.homenettv": "Homenet TV",
+    "net.rjpc.forevertunes": "Forever Tunes",
+    "net.rjpc.forevertoons": "Forever Toons",
     "net.rjpc.hdmiswitcher": "HDMI Switcher",
     "net.rjpc.launcherswitcher": "Launcher Switch",
     "org.jellyfin.androidtv.debug": "Jellyfin",
@@ -131,6 +135,15 @@ FIRETV_APP_NAMES = {
     "com.amazon.tv.livetv": "Fire Live TV",
     "com.plexapp.android": "Plex",
     "com.spotify.tv.android": "Spotify",
+    "com.peacock.peacockfiretv": "Peacock",
+    "com.hulu.plus": "Hulu",
+    "com.cbs.ott": "Paramount+",
+    "com.tubitv": "Tubi",
+    "tv.pluto.android": "Pluto TV",
+    "org.pbskids.video": "PBS Kids",
+    "com.amazon.tv.ftvambient": "Ambient Mode",
+    "com.amazon.ftv.screensaver": "Screensaver",
+    "com.amazon.ftv.profilepicker": "Profile Picker",
     "com.amazon.bueller.photos": "Screensaver",
 }
 
@@ -138,7 +151,10 @@ FIRETV_KEYS = {
     "UP": 19, "DOWN": 20, "LEFT": 21, "RIGHT": 22, "OK": 23,
     "BACK": 4, "HOME": 3, "MENU": 82, "PLAY_PAUSE": 85,
     "REWIND": 89, "FAST_FORWARD": 90,
-    "CH_UP": 166, "CH_DOWN": 167, "GUIDE": 172, "INFO": 165, "CC": 175,
+    # Note: Do NOT send KEYCODE_INFO (165) on Fire OS 8 — FireTVKeyPolicyManager hijacks
+    # keycode 165 as the IR-fallback Alexa voice key and pops up IRFallbackDialog
+    # ("To use this feature, pair your remote with this TV.").
+    "CH_UP": 166, "CH_DOWN": 167, "GUIDE": 172, "SETTINGS": 176, "CC": 175,
     "VOL_UP": 24, "VOL_DOWN": 25, "MUTE": 164,
     "WAKE": 224, "SLEEP": 223, "POWER": 26,
 }
@@ -181,6 +197,10 @@ CACHE = {
 }
 TOKEN_LOCK = threading.Lock()
 MARANTZ_LOCK = threading.Lock()
+MARANTZ_HEOS_LOCK = threading.Lock()
+MARANTZ_HEOS_PID = None
+TUNES_URL = os.environ.get("TUNES_URL", "http://127.0.0.1:8098")
+TUNES_PUBLIC_URL = os.environ.get("TUNES_PUBLIC_URL", "http://192.168.12.122:8098")
 ADB_LOCK = threading.Lock()
 
 
@@ -335,15 +355,38 @@ def adb_env():
     return env
 
 
-def adb_run(ip, port, args, timeout=4.0, binary=False):
+def adb_ensure_connected(ip, port):
     addr = f"{ip}:{port}"
     with ADB_LOCK:
         env = adb_env()
-        subprocess.run(["adb", "connect", addr], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3.0)
-        res = subprocess.run(["adb", "-s", addr] + args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
-        if binary:
-            return res.returncode, res.stdout
-        return res.returncode, res.stdout.decode("utf-8", "replace")
+        subprocess.run(
+            ["adb", "connect", addr],
+            env=env, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4.0,
+        )
+
+
+def adb_run(ip, port, args, timeout=12.0, binary=False):
+    addr = f"{ip}:{port}"
+    env = adb_env()
+    cmd_args = list(args)
+    if cmd_args and cmd_args[0] == "shell" and (len(cmd_args) < 2 or cmd_args[1] != "-n"):
+        cmd_args = ["shell", "-n"] + cmd_args[1:]
+    res = subprocess.run(
+        ["adb", "-s", addr] + cmd_args,
+        env=env, stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout,
+    )
+    if res.returncode != 0:
+        adb_ensure_connected(ip, port)
+        res = subprocess.run(
+            ["adb", "-s", addr] + cmd_args,
+            env=env, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout,
+        )
+    if binary:
+        return res.returncode, res.stdout
+    return res.returncode, res.stdout.decode("utf-8", "replace")
 
 
 def poll_firetv(cfg, ctx):
@@ -355,16 +398,19 @@ def poll_firetv(cfg, ctx):
     }
     try:
         rc, out = adb_run(ip, port, ["shell", (
-            "dumpsys power | grep -E 'mWakefulness=' | head -n1; "
+            "dumpsys power | grep -m1 'mWakefulness='; "
             "echo '---FOCUS---'; "
             "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' | head -n2; "
             "echo '---AUDIO---'; "
-            "dumpsys audio | grep -A 4 'STREAM_MUSIC:' | head -n5; "
+            "dumpsys audio | grep -A 8 'STREAM_MUSIC:' | head -n9; "
             "echo '---ACC---'; "
             "settings get secure enabled_accessibility_services; "
-            "echo '---HNT---'; "
-            "logcat -d -s HomenetTV:I 2>/dev/null | grep 'Tuning ' | tail -n1"
-        )], timeout=4.5)
+            "echo '---MSESS---'; "
+            "dumpsys media_session | grep -E 'package=|active=|state=PlaybackState|description=' | head -n 60; "
+            "echo '---AMBIENT---'; "
+            "settings list secure | grep -E '^(ambient_experience_enabled|ambient_inactivity_to|ambient_motion_detection|ambient_turn_off_in_darkroom|ambient_quiet_hours|sleep_timeout|screensaver_enabled)='; "
+            "echo -n 'screen_off_timeout='; settings get system screen_off_timeout"
+        )], timeout=9.5)
         if rc != 0 or not out.strip():
             return base
 
@@ -379,26 +425,112 @@ def poll_firetv(cfg, ctx):
         base["app"] = FIRETV_APP_NAMES.get(pkg, pkg.split(".")[-1] if pkg else "Home")
 
         muted = "Muted: true" in out
-        m_vol = re.search(r"streamVolume:(\d+)", out) or re.search(r"speaker\): (\d+)", out) or re.search(r"Current:.*?(\d+)", out)
+        m_max = re.search(r"Max:\s*(\d+)", out)
+        vmax = int(m_max.group(1)) if m_max else 100
+        m_vol = (
+            re.search(r"Current:.*?speaker\):\s*(\d+)", out)
+            or re.search(r"Current:.*?:\s*(\d+)", out)
+            or re.search(r"streamVolume:(\d+)", out)
+        )
         if muted:
             base["volume"] = "Muted"
         elif m_vol:
-            # Fire TV STREAM_MUSIC max is typically 15 or 100
             v = int(m_vol.group(1))
-            base["volume"] = f"{v}%" if v > 15 else f"{round(v * 100 / 15)}%"
+            pct = round(v * 100 / vmax) if vmax > 0 else v
+            base["volume"] = f"{pct}%"
         else:
             base["volume"] = "On"
 
         base["launcher"] = "Projectivy" if "projengmenu" in out else "Amazon Home"
 
-        playing = correlate_playing(ip, ctx)
+        # Parse Android MediaSession metadata (Peacock, Disney+, Apple TV, Netflix, YouTube, Spotify, PBS Kids, etc.)
+        msess_playing = ""
+        if "---MSESS---" in out:
+            msess_txt = out.split("---MSESS---", 1)[1].split("---AMBIENT---", 1)[0]
+            sessions = []
+            cur = None
+            for ln in msess_txt.splitlines():
+                ln_s = ln.strip()
+                if ln_s.startswith("package="):
+                    if cur:
+                        sessions.append(cur)
+                    cur = {"pkg": ln_s.split("=", 1)[1].strip(), "active": False, "state": 0, "desc": ""}
+                elif cur is not None:
+                    if ln_s == "active=true":
+                        cur["active"] = True
+                    elif ln_s.startswith("state=PlaybackState"):
+                        ms = re.search(r"state=(\d+)", ln_s)
+                        if ms:
+                            cur["state"] = int(ms.group(1))
+                    elif "description=" in ln_s:
+                        raw_d = ln_s.split("description=", 1)[1]
+                        parts = [x.strip() for x in raw_d.split(",") if x.strip() and x.strip().lower() != "null"]
+                        if parts:
+                            cur["desc"] = " · ".join(parts[:2])
+            if cur:
+                sessions.append(cur)
+
+            # Prefer active/playing session matching foreground app, then any actively playing session
+            chosen = None
+            for s in sessions:
+                if s["pkg"] == pkg and s["desc"] and s["state"] in (2, 3, 6):
+                    chosen = s
+                    break
+            if not chosen:
+                for s in sessions:
+                    if s["active"] and s["desc"] and s["state"] in (3, 6):
+                        chosen = s
+                        break
+            if not chosen:
+                for s in sessions:
+                    if s["pkg"] == pkg and s["desc"] and s["active"]:
+                        chosen = s
+                        break
+            if chosen:
+                prefix = "⏸ " if chosen["state"] == 2 else ""
+                msess_playing = prefix + chosen["desc"]
+
+        playing = msess_playing or correlate_playing(ip, ctx)
         if not playing and pkg == "net.rjpc.homenettv":
-            m_tune = re.search(r"Tuning \[[^\]]+\]\s+(.+?)\s+->", out)
-            if m_tune:
-                playing = m_tune.group(1).strip()
+            rc2, hnt_out = adb_run(ip, port, ["shell", "logcat -d -t 250 -s HomenetTV:I 2>/dev/null | grep 'Tuning ' | tail -n1"], timeout=3.5)
+            if rc2 == 0:
+                m_tune = re.search(r"Tuning \[[^\]]+\]\s+(.+?)\s+->", hnt_out)
+                if m_tune:
+                    playing = m_tune.group(1).strip()
         if not playing and pkg == "net.rjpc.hdmiswitcher":
             playing = "HDMI Input"
+        if pkg == "com.amazon.tv.ftvambient":
+            if wake == "Dreaming":
+                base["power"] = "Ambient"
+            if not playing:
+                playing = "Ambient Experience"
         base["playing"] = playing if playing else ("Standby" if base["power"] == "Asleep" else "Idle")
+
+        # Parse Ambient Experience settings
+        if "---AMBIENT---" in out:
+            amb_raw = {}
+            for ln in out.split("---AMBIENT---", 1)[1].splitlines():
+                if "=" in ln:
+                    k, v = ln.split("=", 1)
+                    amb_raw[k.strip()] = v.strip()
+            def _to_int(val, default):
+                try:
+                    return int(val)
+                except Exception:
+                    return default
+            qh = amb_raw.get("ambient_quiet_hours", "")
+            if qh.lower() in ("null", "none"):
+                qh = ""
+            base["ambient"] = {
+                "enabled": amb_raw.get("ambient_experience_enabled", "1") == "1",
+                "darkroom_off": amb_raw.get("ambient_turn_off_in_darkroom", "1") == "1",
+                "motion_wake": amb_raw.get("ambient_motion_detection", "0") == "1",
+                "screensaver_enabled": amb_raw.get("screensaver_enabled", "1") == "1",
+                "inactivity_ms": _to_int(amb_raw.get("ambient_inactivity_to", "900000"), 900000),
+                "screen_off_ms": _to_int(amb_raw.get("screen_off_timeout", "600000"), 600000),
+                "sleep_ms": _to_int(amb_raw.get("sleep_timeout", "1560000"), 1560000),
+                "quiet_hours": qh,
+            }
         return base
     except Exception as e:
         base["error"] = str(e)
@@ -407,59 +539,120 @@ def poll_firetv(cfg, ctx):
 
 def control_firetv(cfg, action, payload):
     ip, port = cfg["ip"], cfg["port"]
-    if action == "key":
-        k = (payload.get("key") or "").upper()
-        code = FIRETV_KEYS.get(k)
-        if code is None:
-            return False, f"Unknown key {k}"
-        rc, _ = adb_run(ip, port, ["shell", "input", "keyevent", str(code)], timeout=4.0)
-        return rc == 0, f"Sent {k}"
-    if action == "power":
-        mode = (payload.get("mode") or "toggle").lower()
-        code = FIRETV_KEYS["WAKE"] if mode == "wake" else (FIRETV_KEYS["SLEEP"] if mode == "sleep" else FIRETV_KEYS["POWER"])
-        rc, _ = adb_run(ip, port, ["shell", "input", "keyevent", str(code)], timeout=4.0)
-        return rc == 0, f"Power {mode}"
-    if action == "app":
-        app = (payload.get("app") or "").lower()
-        cmds = {
-            "homenettv": ["shell", "am", "start", "-n", "net.rjpc.homenettv/.ui.MainActivity"],
-            "hdmi": ["shell", "am", "start", "-n", "net.rjpc.hdmiswitcher/.MainActivity"],
-            "hdmi1": ["shell", "am", "start", "-n", "net.rjpc.hdmiswitcher/.MainActivity", "--ei", "port", "1"],
-            "hdmi2": ["shell", "am", "start", "-n", "net.rjpc.hdmiswitcher/.MainActivity", "--ei", "port", "2"],
-            "hdmi3": ["shell", "am", "start", "-n", "net.rjpc.hdmiswitcher/.MainActivity", "--ei", "port", "3"],
-            "hdmi4": ["shell", "am", "start", "-n", "net.rjpc.hdmiswitcher/.MainActivity", "--ei", "port", "4"],
-            "launcher_switch": ["shell", "am", "start", "-n", "net.rjpc.launcherswitcher/.MainActivity"],
-            "appletv": ["shell", "monkey", "-p", "com.apple.atve.amazon.appletv", "-c", "android.intent.category.LAUNCHER", "1"],
-            "jellyfin": ["shell", "monkey", "-p", "org.jellyfin.androidtv.debug", "-c", "android.intent.category.LEANBACK_LAUNCHER", "1"],
-            "youtube": ["shell", "monkey", "-p", "com.amazon.firetv.youtube", "-c", "android.intent.category.LAUNCHER", "1"],
-            "home": ["shell", "input", "keyevent", "3"],
-        }
-        cmd = cmds.get(app)
-        if not cmd:
-            return False, f"Unknown app {app}"
-        adb_run(ip, port, ["shell", "input", "keyevent", "224"], timeout=3.0)
-        rc, _ = adb_run(ip, port, cmd, timeout=5.0)
-        return rc == 0, f"Launched {app}"
-    if action == "text":
-        txt = (payload.get("text") or "").strip()
-        if not txt:
-            return False, "Empty text"
-        safe = txt.replace(" ", "%s")
-        # Escape shell metacharacters
-        quoted = "'" + safe.replace("'", "'\"'\"'") + "'"
-        rc, _ = adb_run(ip, port, ["shell", f"input text {quoted}"], timeout=4.0)
-        return rc == 0, "Text sent"
-    if action == "action":
-        act = payload.get("action") or ""
-        if act == "restart_homenettv":
-            adb_run(ip, port, ["shell", "am", "force-stop", "net.rjpc.homenettv"], timeout=4.0)
-            rc, _ = adb_run(ip, port, ["shell", "am", "start", "-n", "net.rjpc.homenettv/.ui.MainActivity"], timeout=4.0)
-            return rc == 0, "Restarted Homenet TV"
-        if act == "reboot":
-            rc, _ = adb_run(ip, port, ["reboot"], timeout=4.0)
-            return rc == 0, "Rebooting Fire TV"
-    return False, f"Unsupported action {action}"
-
+    try:
+        if action == "key":
+            k = (payload.get("key") or "").upper()
+            fast_cmds = {
+                "VOL_UP": ["shell", "cmd", "media_session", "volume", "--show", "--stream", "3", "--adj", "raise"],
+                "VOL_DOWN": ["shell", "cmd", "media_session", "volume", "--show", "--stream", "3", "--adj", "lower"],
+                "MUTE": ["shell", "cmd", "media_session", "dispatch", "mute"],
+                "PLAY_PAUSE": ["shell", "cmd", "media_session", "dispatch", "play-pause"],
+                "REWIND": ["shell", "cmd", "media_session", "dispatch", "rewind"],
+                "FAST_FORWARD": ["shell", "cmd", "media_session", "dispatch", "fast-forword"],
+            }
+            if k in fast_cmds:
+                rc, _ = adb_run(ip, port, fast_cmds[k], timeout=8.0)
+                return rc == 0, f"Sent {k}"
+            code = FIRETV_KEYS.get(k)
+            if code is None:
+                return False, f"Unknown key {k}"
+            rc, _ = adb_run(ip, port, ["shell", "input", "keyevent", str(code)], timeout=15.0)
+            return rc == 0, f"Sent {k}"
+        if action == "power":
+            mode = (payload.get("mode") or "toggle").lower()
+            code = FIRETV_KEYS["WAKE"] if mode == "wake" else (FIRETV_KEYS["SLEEP"] if mode == "sleep" else FIRETV_KEYS["POWER"])
+            rc, _ = adb_run(ip, port, ["shell", "input", "keyevent", str(code)], timeout=15.0)
+            return rc == 0, f"Power {mode}"
+        if action == "app":
+            app = (payload.get("app") or "").lower()
+            cmds = {
+                "homenettv": ["shell", "am", "start", "-n", "net.rjpc.homenettv/.ui.MainActivity"],
+                "forevertunes": ["shell", "am", "start", "-n", "net.rjpc.forevertunes/.MainActivity"],
+                "forevertoons": ["shell", "am", "start", "-n", "net.rjpc.forevertoons/.MainActivity"],
+                "hdmi": ["shell", "am", "start", "-n", "net.rjpc.hdmiswitcher/.MainActivity"],
+                "hdmi1": ["shell", "am", "start", "-n", "net.rjpc.hdmiswitcher/.MainActivity", "--ei", "port", "1"],
+                "hdmi2": ["shell", "am", "start", "-n", "net.rjpc.hdmiswitcher/.MainActivity", "--ei", "port", "2"],
+                "hdmi3": ["shell", "am", "start", "-n", "net.rjpc.hdmiswitcher/.MainActivity", "--ei", "port", "3"],
+                "hdmi4": ["shell", "am", "start", "-n", "net.rjpc.hdmiswitcher/.MainActivity", "--ei", "port", "4"],
+                "launcher_switch": ["shell", "am", "start", "-n", "net.rjpc.launcherswitcher/.MainActivity"],
+                "appletv": ["shell", "monkey", "-p", "com.apple.atve.amazon.appletv", "-c", "android.intent.category.LAUNCHER", "1"],
+                "jellyfin": ["shell", "monkey", "-p", "org.jellyfin.androidtv.debug", "-c", "android.intent.category.LEANBACK_LAUNCHER", "1"],
+                "youtube": ["shell", "monkey", "-p", "com.amazon.firetv.youtube", "-c", "android.intent.category.LAUNCHER", "1"],
+                "ambient": ["shell", "dumpsys power | grep -qE 'mWakefulness=(Asleep|Dozing)' && input keyevent 224 && sleep 1.2; am start -n com.android.systemui/.Somnambulator"],
+                "ambient_settings": ["shell", "am", "start", "-a", "com.amazon.tv.ftvambient.action.SETTINGS"],
+                "tv_settings": ["shell", "am", "start", "-n", "com.amazon.tv.launcher/.ui.SettingsActivity"],
+                "home": ["shell", "input", "keyevent", "3"],
+            }
+            cmd = cmds.get(app)
+            if not cmd:
+                return False, f"Unknown app {app}"
+            rc, out = adb_run(ip, port, cmd, timeout=15.0)
+            if rc != 0 or "Exception" in out or "Error:" in out:
+                return False, f"Failed to launch {app}"
+            return True, f"Launched {app}"
+        if action == "text":
+            txt = (payload.get("text") or "").strip()
+            if not txt:
+                return False, "Empty text"
+            safe = txt.replace(" ", "%s")
+            quoted = "'" + safe.replace("'", "'\"'\"'") + "'"
+            rc, _ = adb_run(ip, port, ["shell", f"input text {quoted}"], timeout=15.0)
+            return rc == 0, "Text sent"
+        if action == "ambient":
+            shell_cmds = []
+            if "enabled" in payload:
+                v = "1" if bool(payload["enabled"]) else "0"
+                shell_cmds.append(f"settings put secure ambient_experience_enabled {v}")
+            if "darkroom_off" in payload:
+                v = "1" if bool(payload["darkroom_off"]) else "0"
+                shell_cmds.append(f"settings put secure ambient_turn_off_in_darkroom {v}")
+            if "motion_wake" in payload:
+                v = "1" if bool(payload["motion_wake"]) else "0"
+                shell_cmds.append(f"settings put secure ambient_motion_detection {v}")
+            if "screensaver_enabled" in payload:
+                v = "1" if bool(payload["screensaver_enabled"]) else "0"
+                shell_cmds.append(f"settings put secure screensaver_enabled {v}")
+            if "inactivity_ms" in payload:
+                ms = int(payload["inactivity_ms"])
+                if ms < 0 or ms > 2147483647:
+                    return False, "Invalid inactivity_ms"
+                shell_cmds.append(f"settings put secure ambient_inactivity_to {ms}")
+            if "screen_off_ms" in payload:
+                ms = int(payload["screen_off_ms"])
+                if ms < 60000 or ms > 2147483647:
+                    return False, "Invalid screen_off_ms"
+                shell_cmds.append(f"settings put system screen_off_timeout {ms}")
+            if "sleep_ms" in payload:
+                ms = int(payload["sleep_ms"])
+                if ms < 0 or ms > 2147483647:
+                    return False, "Invalid sleep_ms"
+                shell_cmds.append(f"settings put secure sleep_timeout {ms}")
+            if "quiet_hours" in payload:
+                qh = str(payload["quiet_hours"] or "").strip()
+                if not qh:
+                    shell_cmds.append("settings delete secure ambient_quiet_hours")
+                else:
+                    m = re.fullmatch(r"([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?/([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?", qh)
+                    if not m:
+                        return False, "Invalid quiet_hours format (use HH:MM/HH:MM)"
+                    norm = f"{m.group(1)}:{m.group(2)}:{m.group(3) or '00'}/{m.group(4)}:{m.group(5)}:{m.group(6) or '00'}"
+                    shell_cmds.append(f"settings put secure ambient_quiet_hours {norm}")
+            if not shell_cmds:
+                return False, "No ambient settings specified"
+            rc, _ = adb_run(ip, port, ["shell", "; ".join(shell_cmds)], timeout=10.0)
+            return rc == 0, "Updated Ambient settings"
+        if action == "action":
+            act = payload.get("action") or ""
+            if act == "restart_homenettv":
+                adb_run(ip, port, ["shell", "am", "force-stop", "net.rjpc.homenettv"], timeout=10.0)
+                rc, _ = adb_run(ip, port, ["shell", "am", "start", "-n", "net.rjpc.homenettv/.ui.MainActivity"], timeout=15.0)
+                return rc == 0, "Restarted Homenet TV"
+            if act == "reboot":
+                rc, _ = adb_run(ip, port, ["reboot"], timeout=10.0)
+                return rc == 0, "Rebooting Fire TV"
+        return False, f"Unsupported action {action}"
+    except Exception as e:
+        return False, f"Fire TV error: {e}"
 
 def screenshot_firetv(cfg):
     rc, data = adb_run(cfg["ip"], cfg["port"], ["exec-out", "screencap", "-p"], timeout=8.0, binary=True)
@@ -472,25 +665,46 @@ def screenshot_firetv(cfg):
 # Samsung Tizen Adapter (REST :8001 + WSS :8002 + WoL)
 # ---------------------------------------------------------------------------
 
-def send_wol(mac, bcast="192.168.12.255", via_ssh=None):
+def send_wol(mac, bcast="192.168.12.255", via_ssh=None, iface=None):
     mac_hex = mac.replace(":", "").replace("-", "")
-    if len(mac_hex) != 12:
+    if len(mac_hex) != 12 or not re.fullmatch(r"[0-9a-fA-F]{12}", mac_hex):
         return False, "Invalid MAC"
-    if via_ssh:
-        py = (
-            f"import socket; p=bytes.fromhex('ff'*6+'{mac_hex}'*16); "
-            f"s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); "
-            f"s.setsockopt(socket.SOL_SOCKET,socket.SO_BROADCAST,1); "
-            f"s.sendto(p,('{bcast}',9)); s.sendto(p,('255.255.255.255',9)); s.close()"
-        )
-        res = subprocess.run(["ssh", *SSH_OPTS, via_ssh, "python3", "-c", py], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=6.0)
-        return res.returncode == 0, ("WoL sent via rexII" if res.returncode == 0 else res.stderr.decode("utf-8", "replace"))
+    if not re.fullmatch(r"\d+\.\d+\.\d+\.\d+", bcast):
+        return False, "Invalid broadcast address"
+    if iface and not re.fullmatch(r"[A-Za-z0-9_.-]+", iface):
+        return False, "Invalid interface name"
     pkt = bytes.fromhex("ff" * 6 + mac_hex * 16)
+    if via_ssh:
+        bind_opt = f",so-bindtodevice={iface}" if iface else ""
+        carrier_check = ""
+        if iface:
+            carrier_check = (
+                f'if [ "$(cat /sys/class/net/{iface}/carrier 2>/dev/null || echo 0)" != "1" ]; then '
+                f'echo "NO-CARRIER on {iface} (TV Ethernet port is powered off in standby)" >&2; exit 2; fi; '
+            )
+        remote_cmd = (
+            f"set -e; {carrier_check}"
+            f'tmp=$(mktemp /tmp/wol.XXXXXX); trap \'rm -f "$tmp"\' EXIT; cat > "$tmp"; '
+            f'for p in 9 9 7; do socat - "UDP4-DATAGRAM:{bcast}:${{p}},broadcast{bind_opt}" < "$tmp"; sleep 0.08; done'
+        )
+        res = subprocess.run(
+            ["ssh", *SSH_OPTS, via_ssh, remote_cmd],
+            input=pkt, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=8.0,
+        )
+        if res.returncode == 0:
+            via_label = via_ssh.split("@")[-1].split(".")[0]
+            return True, f"WoL burst (3x) sent via {via_label}" + (f" ({iface})" if iface else "")
+        err = res.stderr.decode("utf-8", "replace").strip() or f"ssh/socat exit {res.returncode}"
+        return False, f"WoL failed: {err}"
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-    s.sendto(pkt, (bcast, 9))
-    s.close()
-    return True, "WoL sent"
+    try:
+        for port in (9, 9, 7):
+            s.sendto(pkt, (bcast, port))
+            time.sleep(0.08)
+    finally:
+        s.close()
+    return True, "WoL burst (3x) sent"
 
 
 async def tizen_ws_send(ip, dev_id, key=None, pair_only=False):
@@ -505,19 +719,31 @@ async def tizen_ws_send(ip, dev_id, key=None, pair_only=False):
     ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ssl_ctx.check_hostname = False
     ssl_ctx.verify_mode = ssl.CERT_NONE
-    timeout = 20.0 if pair_only else 5.0
+    timeout = 25.0 if pair_only else 5.0
     try:
         async with websockets.connect(url, ssl=ssl_ctx, open_timeout=4.0) as ws:
-            raw = await asyncio.wait_for(ws.recv(), timeout=timeout)
-            msg = json.loads(raw)
-            ev = msg.get("event", "")
-            if ev == "ms.channel.unauthorized":
-                return False, "Pairing denied on TV screen"
-            new_tok = (msg.get("data") or {}).get("token")
-            if new_tok:
-                save_token(dev_id, str(new_tok))
+            deadline = time.monotonic() + timeout
+            ev = ""
+            new_tok = None
+            while True:
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    return False, "Pairing timed out on TV screen"
+                raw = await asyncio.wait_for(ws.recv(), timeout=rem)
+                msg = json.loads(raw)
+                ev = msg.get("event", "")
+                if ev == "ms.channel.unauthorized":
+                    return False, "Pairing denied on TV screen"
+                if ev == "ms.channel.timeOut":
+                    return False, "Pairing timed out on TV screen"
+                tok_in = (msg.get("data") or {}).get("token")
+                if tok_in:
+                    new_tok = str(tok_in)
+                    save_token(dev_id, new_tok)
+                if ev == "ms.channel.connect":
+                    break
             if pair_only:
-                return (ev == "ms.channel.connect"), (f"Paired (token saved)" if new_tok else f"Connected ({ev})")
+                return True, ("Paired (token saved)" if new_tok else "Connected (already paired)")
             if key:
                 cmd = {
                     "method": "ms.remote.control",
@@ -581,7 +807,7 @@ def control_tizen(cfg, action, payload):
     if action == "power":
         mode = (payload.get("mode") or "toggle").lower()
         if mode == "wake":
-            return send_wol(cfg["mac"], cfg["wol_bcast"], cfg.get("wol_via"))
+            return send_wol(cfg["mac"], cfg["wol_bcast"], cfg.get("wol_via"), cfg.get("wol_iface"))
         return asyncio.run(tizen_ws_send(ip, cfg["id"], key="KEY_POWER"))
     if action == "key":
         k = (payload.get("key") or "").upper()
@@ -705,23 +931,82 @@ def parse_marantz_vol(raw):
     return val, f"{val:.0f} ({db:+.0f} dB)"
 
 
+def heos_exchange(ip, cmd, wait=1.8):
+    with MARANTZ_HEOS_LOCK:
+        s = socket.create_connection((ip, 1255), timeout=2.5)
+        try:
+            s.settimeout(1.0)
+            s.sendall((cmd.strip() + "\r\n").encode("utf-8"))
+            buf = b""
+            end = time.time() + wait
+            last_obj = {}
+            while time.time() < end:
+                try:
+                    chunk = s.recv(65536)
+                    if not chunk:
+                        break
+                    buf += chunk
+                    lines = [ln.strip() for ln in buf.decode("utf-8", "replace").splitlines() if ln.strip()]
+                    if lines:
+                        try:
+                            obj = json.loads(lines[-1])
+                            last_obj = obj
+                            msg = str((obj.get("heos") or {}).get("message") or "")
+                            if "command under process" not in msg:
+                                return obj
+                        except Exception:
+                            pass
+                except socket.timeout:
+                    if last_obj:
+                        return last_obj
+            return last_obj
+        finally:
+            s.close()
+
+
+def get_marantz_heos_pid(ip):
+    global MARANTZ_HEOS_PID
+    if MARANTZ_HEOS_PID is not None:
+        return MARANTZ_HEOS_PID
+    try:
+        res = heos_exchange(ip, "heos://player/get_players", wait=2.0)
+        pl = res.get("payload") or []
+        if pl and isinstance(pl, list):
+            MARANTZ_HEOS_PID = int(pl[0]["pid"])
+    except Exception:
+        pass
+    return MARANTZ_HEOS_PID
+
+
 def poll_marantz(cfg, ctx):
     base = {
         "id": cfg["id"], "name": cfg["name"], "location": cfg["location"], "type": "marantz",
-        "ip": cfg["ip"], "online": False, "power": "Offline", "input": "—",
-        "volume": "—", "volume_num": 30, "mute": "Off", "inputs": MARANTZ_INPUTS, "updated": now_str(),
+        "ip": cfg["ip"], "online": False, "power": "Offline", "input": "—", "playing": "—",
+        "volume": "—", "volume_num": 25, "volume_max": 70, "mute": "Off",
+        "sound_mode": "—", "eco": "—", "mdax": "OFF", "dimmer": "Bright", "sleep": "OFF",
+        "active_station": "", "inputs": MARANTZ_INPUTS, "updated": now_str(),
     }
+    dim_labels = {"00": "100%", "01": "60%", "02": "30%", "03": "Off", "BRI": "100%", "DIM": "60%", "DAR": "30%", "OFF": "Off"}
     try:
-        lines = marantz_exchange(cfg["ip"], cfg["port"], ["PW?", "SI?", "MV?", "MU?"])
+        lines = marantz_exchange(
+            cfg["ip"],
+            cfg["port"],
+            ["PW?", "SI?", "MV?", "MU?", "MS?", "ECO?", "PSMDAX ?", "PSDIM ?", "SLP?"],
+            read_wait=0.32,
+        )
         base["online"] = True
         for ln in lines:
             if ln == "PWON":
                 base["power"] = "ON"
             elif ln == "PWSTANDBY":
                 base["power"] = "Standby"
-            elif ln.startswith("SI") and not ln.startswith("SV"):
+            elif ln.startswith("SI") and not ln.startswith("SV") and not ln.startswith("SINFA"):
                 base["input"] = ln[2:]
-            elif ln.startswith("MV") and not ln.startswith("MVMAX"):
+            elif ln.startswith("MVMAX"):
+                v_max, _ = parse_marantz_vol(ln[5:])
+                if v_max is not None:
+                    base["volume_max"] = round(v_max)
+            elif ln.startswith("MV"):
                 vnum, vstr = parse_marantz_vol(ln[2:])
                 if vnum is not None:
                     base["volume_num"] = vnum
@@ -730,8 +1015,56 @@ def poll_marantz(cfg, ctx):
                 base["mute"] = "Muted"
             elif ln == "MUOFF":
                 base["mute"] = "Off"
+            elif ln.startswith("MS"):
+                base["sound_mode"] = ln[2:].strip()
+            elif ln.startswith("ECO"):
+                base["eco"] = ln[3:].strip()
+            elif ln.startswith("PSMDAX "):
+                base["mdax"] = ln[7:].strip()
+            elif ln.startswith("PSDIM "):
+                code = ln[6:].strip()
+                base["dimmer"] = dim_labels.get(code, code)
+            elif ln.startswith("SLP"):
+                slp = ln[3:].strip()
+                base["sleep"] = "OFF" if slp == "OFF" else f"{int(slp)}m" if slp.isdigit() else slp
         if base["mute"] == "Muted":
             base["volume"] = "Muted"
+
+        # Enrich Now Playing from Forever Tunes first when streaming on NET/HEOS, falling back to raw HEOS metadata
+        tunes_np = ""
+        if base["power"] == "ON" and base["input"] in ("NET", "HEOS"):
+            try:
+                tm = http_get_json(f"{TUNES_URL}/api/marantz", timeout=3.2)
+                m_obj = tm.get("marantz") or {}
+                base["active_station"] = str(tm.get("active_station") or m_obj.get("station_id") or "")
+                if m_obj.get("play_state") == "play" and m_obj.get("now_playing"):
+                    cand = str(m_obj["now_playing"]).strip()
+                    if cand.lower() not in ("url stream", "url stream — url stream"):
+                        tunes_np = cand
+            except Exception:
+                pass
+
+        if tunes_np:
+            base["playing"] = tunes_np
+        elif base["power"] == "ON" and base["input"] in ("NET", "HEOS", "MPLAY", "TUNER"):
+            pid = get_marantz_heos_pid(cfg["ip"])
+            if pid is not None:
+                try:
+                    ps = heos_exchange(cfg["ip"], f"heos://player/get_play_state?pid={pid}", wait=1.2)
+                    msg = str((ps.get("heos") or {}).get("message") or "")
+                    if "state=play" in msg:
+                        np = heos_exchange(cfg["ip"], f"heos://player/get_now_playing_media?pid={pid}", wait=1.2)
+                        pl = np.get("payload") or {}
+                        if isinstance(pl, dict):
+                            song = str(pl.get("song") or "").strip()
+                            artist = str(pl.get("artist") or "").strip()
+                            station = str(pl.get("station") or "").strip()
+                            if artist and song and artist.lower() not in song.lower():
+                                base["playing"] = f"{artist} — {song}"
+                            else:
+                                base["playing"] = song or station or "HEOS Playing"
+                except Exception:
+                    pass
     except Exception as e:
         base["error"] = str(e)
     return base
@@ -769,7 +1102,7 @@ def control_marantz(cfg, action, payload):
         if action == "action":
             act = payload.get("action") or ""
             if act == "set_volume":
-                val = max(0, min(75, int(float(payload.get("value", 30)))))
+                val = max(0, min(70, int(float(payload.get("value", 30)))))
                 marantz_exchange(ip, port, [f"MV{val:02d}"])
                 return True, f"Volume set to {val}"
             if act == "set_input":
@@ -778,6 +1111,87 @@ def control_marantz(cfg, action, payload):
                     return False, "Missing input"
                 marantz_exchange(ip, port, [f"SI{src}"])
                 return True, f"Input -> {src}"
+            if act == "set_sound_mode":
+                allowed_ms = {
+                    "STEREO": "MSSTEREO",
+                    "DIRECT": "MSDIRECT",
+                    "PURE DIRECT": "MSPURE DIRECT",
+                    "VIRTUAL": "MSVIRTUAL",
+                    "AUTO": "MSAUTO",
+                }
+                key = str(payload.get("value") or "").upper().strip()
+                cmd = allowed_ms.get(key)
+                if not cmd:
+                    return False, f"Unsupported sound mode {key}"
+                marantz_exchange(ip, port, [cmd])
+                return True, f"Sound Mode -> {key.title()}"
+            if act == "set_eco":
+                allowed_eco = {"ON": "ECOON", "AUTO": "ECOAUTO", "OFF": "ECOOFF"}
+                key = str(payload.get("value") or "").upper().strip()
+                cmd = allowed_eco.get(key)
+                if not cmd:
+                    return False, f"Unsupported ECO mode {key}"
+                marantz_exchange(ip, port, [cmd])
+                return True, f"ECO -> {key}"
+            if act == "set_mdax":
+                allowed_mdax = {"OFF": "PSMDAX OFF", "LOW": "PSMDAX LOW", "MID": "PSMDAX MID", "HI": "PSMDAX HI"}
+                key = str(payload.get("value") or "").upper().strip()
+                cmd = allowed_mdax.get(key)
+                if not cmd:
+                    return False, f"Unsupported M-DAX {key}"
+                marantz_exchange(ip, port, [cmd])
+                return True, f"M-DAX -> {key}"
+            if act == "set_dimmer":
+                allowed_dim = {"BRI": "PSDIM BRI", "DIM": "PSDIM DIM", "DAR": "PSDIM DAR", "OFF": "PSDIM OFF", "SEL": "PSDIM SEL"}
+                key = str(payload.get("value") or "SEL").upper().strip()
+                cmd = allowed_dim.get(key)
+                if not cmd:
+                    return False, f"Unsupported Dimmer {key}"
+                marantz_exchange(ip, port, [cmd])
+                return True, f"Front Display -> {key}"
+            if act == "set_sleep":
+                val = str(payload.get("value") or "OFF").upper().strip()
+                if val == "OFF":
+                    cmd = "SLPOFF"
+                elif val.isdigit() and 1 <= int(val) <= 120:
+                    cmd = f"SLP{int(val):03d}"
+                else:
+                    return False, f"Invalid sleep timer {val}"
+                marantz_exchange(ip, port, [cmd])
+                return True, f"Sleep Timer -> {val if val == 'OFF' else val + ' min'}"
+            if act == "skip_track":
+                sid = re.sub(r"[^a-z0-9_-]", "", str(payload.get("value") or "").lower())
+                if not sid:
+                    sid = str(CACHE["devices"].get("marantz", {}).get("active_station") or "midnight")
+                req = urllib.request.Request(f"{TUNES_URL}/api/station/{sid}/skip", data=b"{}", headers={"Content-Type": "application/json"}, method="POST")
+                with urllib.request.urlopen(req, timeout=5.0) as resp:
+                    res = json.loads(resp.read().decode("utf-8") or "{}")
+                return bool(res.get("ok", True)), f"Skipped track on {sid}"
+            if act == "tune_station":
+                sid = re.sub(r"[^a-z0-9_-]", "", str(payload.get("value") or "freeform").lower())
+                req = urllib.request.Request(
+                    f"{TUNES_URL}/api/marantz/tune",
+                    data=json.dumps({"station": sid}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=10.0) as resp:
+                    res = json.loads(resp.read().decode("utf-8") or "{}")
+                if res.get("ok"):
+                    return True, f"Tuned Forever Tunes: {sid}"
+                return False, res.get("error") or "Forever Tunes tune failed"
+            if act == "heos_stop":
+                try:
+                    req = urllib.request.Request(f"{TUNES_URL}/api/marantz/stop", data=b"{}", headers={"Content-Type": "application/json"}, method="POST")
+                    with urllib.request.urlopen(req, timeout=4.0) as resp:
+                        resp.read()
+                except Exception:
+                    pass
+                pid = get_marantz_heos_pid(ip)
+                if pid is not None:
+                    heos_exchange(ip, f"heos://player/set_play_state?pid={pid}&state=stop", wait=1.5)
+                    return True, "HEOS playback stopped"
+                return False, "HEOS player unavailable"
         return False, f"Unsupported Marantz action {action}"
     except Exception as e:
         return False, f"Marantz error: {e}"
@@ -834,6 +1248,165 @@ def poller_loop():
         time.sleep(15)
 
 
+
+# ---------------------------------------------------------------------------
+# Cross-Node Antigravity CLI Session Tracker (zits & arty)
+# ---------------------------------------------------------------------------
+
+AGY_NODES = [
+    ("zits", "rjpc@zits.home.arpa"),
+    ("arty", "rjpc@arty.home.arpa"),
+]
+AGY_CACHE_FILE = STATE_DIR / "agy_sessions.json"
+AGY_LOCK = threading.Lock()
+AGY_STATE = {"nodes": {}, "sessions": [], "summary": {"zits": "—", "arty": "—", "nodes_status": "Loading…"}}
+
+AGY_COLLECTOR_SCRIPT = r"""
+import json, os, re, sys
+root = os.path.expanduser("~/.gemini/antigravity-cli/brain")
+cands = []
+if os.path.isdir(root):
+    for cid in os.listdir(root):
+        cdir = os.path.join(root, cid)
+        tlog = os.path.join(cdir, ".system_generated", "logs", "transcript.jsonl")
+        if os.path.isfile(tlog):
+            cands.append((os.path.getmtime(tlog), cid, cdir, tlog))
+cands.sort(reverse=True)
+cands = cands[:20]
+out = []
+for mtime, cid, cdir, tlog in cands:
+    mds = sorted(f for f in os.listdir(cdir) if f.endswith(".md"))
+    users = []
+    last_reply = ""
+    try:
+        with open(tlog, errors="ignore") as f:
+            for line in f:
+                if '"USER_INPUT"' not in line and '"PLANNER_RESPONSE"' not in line:
+                    continue
+                try:
+                    o = json.loads(line)
+                except Exception:
+                    continue
+                t = o.get("type", "")
+                txt = str(o.get("text") or o.get("content") or "")
+                if t == "USER_INPUT":
+                    m = re.search(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", txt, re.S)
+                    clean = (m.group(1) if m else txt).strip()
+                    clean = re.sub(r"\s+", " ", clean)
+                    if clean:
+                        users.append(clean)
+                elif t == "PLANNER_RESPONSE" and txt.strip():
+                    last_reply = re.sub(r"\s+", " ", txt.strip())[:240]
+    except Exception:
+        pass
+    if not users and not mds:
+        continue
+    out.append({
+        "id": cid,
+        "short_id": cid[:8],
+        "mtime": mtime,
+        "turns": len(users),
+        "first_req": users[0][:140] if users else "",
+        "last_req": users[-1][:160] if users else "",
+        "recent_reqs": [u[:180] for u in users[-8:]],
+        "last_reply": last_reply,
+        "artifacts": mds,
+        "path": cdir,
+    })
+print(json.dumps(out))
+"""
+
+
+def _load_agy_disk_cache():
+    try:
+        if AGY_CACHE_FILE.exists():
+            return json.loads(AGY_CACHE_FILE.read_text("utf-8"))
+    except Exception:
+        pass
+    return {"by_node": {}}
+
+
+def _save_agy_disk_cache(by_node):
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = AGY_CACHE_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"by_node": by_node}, indent=2), "utf-8")
+        tmp.replace(AGY_CACHE_FILE)
+    except Exception:
+        pass
+
+
+def _short_summary_line(items):
+    if not items:
+        return "None"
+    s = items[0]
+    ts = time.strftime("%m/%d %H:%M", time.localtime(s["mtime"]))
+    req = (s.get("last_req") or s.get("first_req") or "").strip()
+    if len(req) > 26:
+        req = req[:24] + "…"
+    return f"{s['short_id']} ({ts}) {req}"
+
+
+def poll_agy_sessions_once():
+    disk = _load_agy_disk_cache()
+    by_node = dict(disk.get("by_node") or {})
+    node_status = {}
+
+    def _probe(pair):
+        name, target = pair
+        try:
+            res = subprocess.run(
+                ["ssh", *SSH_OPTS, target, "python3", "-"],
+                input=AGY_COLLECTOR_SCRIPT.encode("utf-8"),
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=8.0,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                items = json.loads(res.stdout.decode("utf-8", "replace"))
+                for it in items:
+                    it["node"] = name
+                    it["updated"] = time.strftime("%Y-%m-%d %H:%M", time.localtime(it["mtime"]))
+                return name, True, items
+        except Exception:
+            pass
+        return name, False, None
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(AGY_NODES)) as ex:
+        for name, ok, items in ex.map(_probe, AGY_NODES):
+            if ok and items is not None:
+                by_node[name] = items
+                node_status[name] = {"online": True, "count": len(items), "updated": now_str()}
+            else:
+                cached = by_node.get(name) or []
+                node_status[name] = {"online": False, "count": len(cached), "updated": "cached"}
+
+    _save_agy_disk_cache(by_node)
+    merged = []
+    for name, _ in AGY_NODES:
+        merged.extend(by_node.get(name) or [])
+    merged.sort(key=lambda x: x.get("mtime", 0), reverse=True)
+
+    online_cnt = sum(1 for v in node_status.values() if v.get("online"))
+    summary = {
+        "zits": _short_summary_line(by_node.get("zits") or []),
+        "arty": _short_summary_line(by_node.get("arty") or []),
+        "nodes_status": f"{online_cnt}/{len(AGY_NODES)} live · {len(merged)} recent",
+    }
+    with AGY_LOCK:
+        AGY_STATE["nodes"] = node_status
+        AGY_STATE["sessions"] = merged[:40]
+        AGY_STATE["summary"] = summary
+        AGY_STATE["updated"] = now_str()
+
+
+def agy_poller_loop():
+    while True:
+        try:
+            poll_agy_sessions_once()
+        except Exception as e:
+            print(f'agy_poller error: {e}', flush=True)
+        time.sleep(30)
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
@@ -865,6 +1438,14 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/", "/index.html"):
             html_file = STATIC_DIR / "index.html"
             return self._send(200, html_file.read_bytes(), "text/html; charset=utf-8")
+
+        if path in ("/sessions", "/sessions/", "/sessions/index.html"):
+            html_file = STATIC_DIR / "sessions.html"
+            return self._send(200, html_file.read_bytes(), "text/html; charset=utf-8")
+
+        if path in ("/sessions/api", "/api/sessions"):
+            with AGY_LOCK:
+                return self._send(200, AGY_STATE)
 
         if path == "/api/tvs":
             with STATE_LOCK:
@@ -903,12 +1484,17 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._send(500, {"ok": False, "message": str(e)})
 
+        if path in ("/sessions/refresh", "/api/sessions/refresh"):
+            poll_agy_sessions_once()
+            with AGY_LOCK:
+                return self._send(200, AGY_STATE)
+
         if path == "/api/refresh":
             for did in DEVICES:
                 refresh_device_async(did, delay=0.05)
             return self._send(200, {"ok": True, "message": "Refreshing"})
 
-        m = re.match(r"^/api/tvs/([a-z0-9_]+)/(key|power|app|text|mode|action)$", path)
+        m = re.match(r"^/api/tvs/([a-z0-9_]+)/(key|power|app|text|mode|action|ambient)$", path)
         if not m:
             return self._send(404, {"ok": False, "message": "not found"})
         did, act = m.group(1), m.group(2)
@@ -922,16 +1508,19 @@ class Handler(BaseHTTPRequestHandler):
             payload = {}
 
         t = cfg["type"]
-        if t == "firetv":
-            ok, msg = control_firetv(cfg, act, payload)
-        elif t == "tizen":
-            ok, msg = control_tizen(cfg, act, payload)
-        elif t == "porthole":
-            ok, msg = control_porthole(cfg, act, payload)
-        elif t == "marantz":
-            ok, msg = control_marantz(cfg, act, payload)
-        else:
-            ok, msg = False, "unsupported"
+        try:
+            if t == "firetv":
+                ok, msg = control_firetv(cfg, act, payload)
+            elif t == "tizen":
+                ok, msg = control_tizen(cfg, act, payload)
+            elif t == "porthole":
+                ok, msg = control_porthole(cfg, act, payload)
+            elif t == "marantz":
+                ok, msg = control_marantz(cfg, act, payload)
+            else:
+                ok, msg = False, "unsupported"
+        except Exception as e:
+            ok, msg = False, f"Error: {e}"
 
         refresh_device_async(did, delay=0.8)
         return self._send(200 if ok else 500, {"ok": ok, "message": msg})
@@ -941,6 +1530,7 @@ def main():
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     # Kick off immediate initial poll in background
     threading.Thread(target=poller_loop, daemon=True).start()
+    threading.Thread(target=agy_poller_loop, daemon=True).start()
     srv = ThreadingHTTPServer((LISTEN_HOST, LISTEN_PORT), Handler)
     print(f"tv-control listening on http://{LISTEN_HOST}:{LISTEN_PORT}", flush=True)
     srv.serve_forever()

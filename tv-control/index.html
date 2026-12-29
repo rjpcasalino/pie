@@ -207,6 +207,53 @@
   }
   .text-row input:focus { border-color: var(--cyan); }
 
+  details.amb-details {
+    margin-top: 8px;
+    border-top: 1px solid var(--border);
+    padding-top: 8px;
+  }
+  details.amb-details summary {
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--cyan);
+    list-style: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  details.amb-details summary::-webkit-details-marker { display: none; }
+  .amb-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 10px;
+  }
+  .amb-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--text);
+  }
+  .amb-row label { color: var(--muted); flex: 1; }
+  .amb-select, .amb-time {
+    background: #0b1222;
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: 6px;
+    padding: 4px 7px;
+    font-size: 12px;
+    outline: none;
+  }
+  .amb-select:focus, .amb-time:focus { border-color: var(--cyan); }
+  .amb-qh {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+  }
   .shot-img {
     width: 100%;
     border-radius: 8px;
@@ -282,7 +329,7 @@ async function apiPost(path, body = {}) {
 
 function isOn(d) {
   if (!d) return false;
-  return ["Awake", "ON", "Online"].includes(d.power);
+  return ["Awake", "ON", "Online", "Ambient", "Screensaver"].includes(d.power);
 }
 
 function renderTabs() {
@@ -346,7 +393,10 @@ function renderFireTv(d) {
       <div class="chips">
         <button class="btn good" onclick="apiPost('api/tvs/firetv/power',{mode:'wake'})">☀ Wake</button>
         <button class="btn danger" onclick="apiPost('api/tvs/firetv/power',{mode:'sleep'})">☾ Sleep</button>
+        <button class="btn primary" onclick="apiPost('api/tvs/firetv/app',{app:'ambient'})">🖼 Ambient Mode</button>
         <button class="btn primary" onclick="apiPost('api/tvs/firetv/app',{app:'homenettv'})">📺 Homenet TV</button>
+        <button class="btn primary" onclick="apiPost('api/tvs/firetv/app',{app:'forevertunes'})">📻 Forever Tunes</button>
+        <button class="btn" onclick="apiPost('api/tvs/firetv/app',{app:'forevertoons'})">🎬 Forever Toons</button>
         <button class="btn" onclick="apiPost('api/tvs/firetv/app',{app:'hdmi'})">🔌 HDMI Picker</button>
         <button class="btn" onclick="apiPost('api/tvs/firetv/app',{app:'appletv'})">Apple TV</button>
         <button class="btn" onclick="apiPost('api/tvs/firetv/app',{app:'jellyfin'})">Jellyfin</button>
@@ -387,7 +437,7 @@ function renderFireTv(d) {
         <button class="btn" onclick="apiPost('api/tvs/firetv/key',{key:'PLAY_PAUSE'})">⏯ Play</button>
         <button class="btn" onclick="apiPost('api/tvs/firetv/key',{key:'REWIND'})">⏪ RW</button>
         <button class="btn" onclick="apiPost('api/tvs/firetv/key',{key:'FAST_FORWARD'})">⏩ FF</button>
-        <button class="btn" onclick="apiPost('api/tvs/firetv/key',{key:'INFO'})">ⓘ Info</button>
+        <button class="btn" onclick="apiPost('api/tvs/firetv/key',{key:'SETTINGS'})">⚙ Settings</button>
         <button class="btn" onclick="apiPost('api/tvs/firetv/key',{key:'CC'})">CC</button>
       </div>
     </div>
@@ -400,6 +450,8 @@ function renderFireTv(d) {
       </div>
     </div>
 
+    ${renderFireTvAmbient(d)}
+
     <div class="panel">
       <div class="head-row" style="margin-bottom:4px">
         <div class="section-label" style="margin:0">Live Screen Peek & Recovery</div>
@@ -411,6 +463,112 @@ function renderFireTv(d) {
       </div>
       <img id="ftvShot" class="shot-img" alt="Fire TV Screenshot" />
     </div>`;
+}
+
+function ambOptions(presets, cur) {
+  const vals = presets.map(p => p[0]);
+  const list = [...presets];
+  if (typeof cur === "number" && !vals.includes(cur)) {
+    const mins = Math.round(cur / 60000);
+    list.push([cur, mins >= 60 ? `${(mins/60).toFixed(1)} hr (current)` : `${mins} min (current)`]);
+  }
+  return list.map(([v, lbl]) => `<option value="${v}" ${v === cur ? "selected" : ""}>${esc(lbl)}</option>`).join("");
+}
+
+function renderFireTvAmbient(d) {
+  const a = d.ambient || {};
+  const hasA = !!d.ambient;
+  const qh = a.quiet_hours || "";
+  const [qStartRaw, qEndRaw] = qh.includes("/") ? qh.split("/") : ["21:00", "07:00"];
+  const qStart = (qStartRaw || "21:00").slice(0, 5);
+  const qEnd = (qEndRaw || "07:00").slice(0, 5);
+  const summary = !hasA ? "Status unavailable" :
+    `${a.enabled ? "Enabled" : "Disabled"}${qh ? ` · Quiet ${qStart}–${qEnd}` : ""}`;
+
+  const idleOpts = [
+    [300000, "5 min"], [600000, "10 min"], [900000, "15 min"],
+    [1800000, "30 min"], [3600000, "1 hr"], [2147483647, "Never"],
+  ];
+  const ambToOpts = [
+    [300000, "5 min"], [600000, "10 min"], [900000, "15 min"],
+    [1800000, "30 min"], [3600000, "1 hr"], [7200000, "2 hr"],
+    [14400000, "4 hr"], [0, "Never"],
+  ];
+  const sleepOpts = [
+    [900000, "15 min"], [1200000, "20 min"], [1560000, "26 min"],
+    [1800000, "30 min"], [3600000, "1 hr"], [7200000, "2 hr"],
+    [14400000, "4 hr"], [0, "Never"],
+  ];
+
+  return `
+    <div class="panel">
+      <div class="head-row" style="margin-bottom:6px">
+        <div class="section-label" style="margin:0">Ambient Experience</div>
+        <span class="badge ${a.enabled ? "on" : "off"}">${esc(summary)}</span>
+      </div>
+      <div class="chips">
+        <button class="btn primary" onclick="apiPost('api/tvs/firetv/app',{app:'ambient'})">🖼 Start Ambient</button>
+        <button class="btn" onclick="apiPost('api/tvs/firetv/app',{app:'tv_settings'})">⚙ Fire TV Settings</button>
+        <button class="btn" onclick="apiPost('api/tvs/firetv/app',{app:'ambient_settings'})">⚙ Ambient Settings (TV)</button>
+      </div>
+      ${a.darkroom_off ? `<div class="sub" style="margin-top:7px;color:var(--gold);display:flex;align-items:center;justify-content:space-between;gap:6px"><span>⚠ Turn Off in Dark Room is On (TV auto-sleeps in dark rooms)</span><button class="mini-btn" onclick="setFtvAmbient({darkroom_off:false})">Disable</button></div>` : ""}
+      <details id="ftvAmbientDetails" class="amb-details">
+        <summary><span>🎛 Adjust Ambient Settings Directly</span><span>▾</span></summary>
+        <div class="amb-grid">
+          <div class="amb-row">
+            <label>Ambient Experience</label>
+            <button class="btn ${a.enabled ? "good" : ""}" onclick="setFtvAmbient({enabled:${!a.enabled}})">${a.enabled ? "On" : "Off"}</button>
+          </div>
+          <div class="amb-row">
+            <label>Turn Off in Dark Room</label>
+            <button class="btn ${a.darkroom_off ? "good" : ""}" onclick="setFtvAmbient({darkroom_off:${!a.darkroom_off}})">${a.darkroom_off ? "On" : "Off"}</button>
+          </div>
+          <div class="amb-row">
+            <label>Motion / Presence Wake</label>
+            <button class="btn ${a.motion_wake ? "good" : ""}" onclick="setFtvAmbient({motion_wake:${!a.motion_wake}})">${a.motion_wake ? "On" : "Off"}</button>
+          </div>
+          <div class="amb-row">
+            <label>Start Ambient After Idle</label>
+            <select class="amb-select" onchange="setFtvAmbient({screen_off_ms:Number(this.value)})">
+              ${ambOptions(idleOpts, a.screen_off_ms)}
+            </select>
+          </div>
+          <div class="amb-row">
+            <label>Ambient Inactivity Timeout</label>
+            <select class="amb-select" onchange="setFtvAmbient({inactivity_ms:Number(this.value)})">
+              ${ambOptions(ambToOpts, a.inactivity_ms)}
+            </select>
+          </div>
+          <div class="amb-row">
+            <label>Sleep TV After Idle</label>
+            <select class="amb-select" onchange="setFtvAmbient({sleep_ms:Number(this.value)})">
+              ${ambOptions(sleepOpts, a.sleep_ms)}
+            </select>
+          </div>
+          <div class="amb-row" style="align-items:flex-start;flex-direction:column;gap:5px">
+            <label>Quiet Hours ${qh ? `(currently ${qStart}–${qEnd})` : "(currently Off)"}</label>
+            <div class="amb-qh">
+              <input id="ambQStart" class="amb-time" type="time" value="${esc(qStart)}" />
+              <span style="color:var(--muted)">to</span>
+              <input id="ambQEnd" class="amb-time" type="time" value="${esc(qEnd)}" />
+              <button class="btn primary" onclick="saveFtvQuietHours()">Save</button>
+              <button class="btn" onclick="setFtvAmbient({quiet_hours:''})">Disable</button>
+            </div>
+          </div>
+        </div>
+      </details>
+    </div>`;
+}
+
+function setFtvAmbient(body) {
+  apiPost("api/tvs/firetv/ambient", body);
+}
+
+function saveFtvQuietHours() {
+  const s = document.getElementById("ambQStart")?.value;
+  const e = document.getElementById("ambQEnd")?.value;
+  if (!s || !e) return;
+  setFtvAmbient({ quiet_hours: `${s}/${e}` });
 }
 
 function sendFtvText() {
@@ -542,20 +700,63 @@ function renderPorthole(d) {
 
 function renderMarantz(d) {
   const pCls = isOn(d) ? "on" : "off";
+  const vmax = Math.min(70, Number(d.volume_max || 70));
+  const curSt = d.active_station || "";
   const inputs = (d.inputs || []).map(i =>
     `<button class="btn ${d.input === i.id ? 'active-chip' : ''}" onclick="apiPost('api/tvs/marantz/action',{action:'set_input',value:'${i.id}'})">${esc(i.label)}</button>`
+  ).join("");
+  const stations = [
+    ["freeform", "📻 88.9 Freeform"],
+    ["classic", "🎸 98.1 Classic Gold"],
+    ["midnight", "🌌 91.5 Midnight Synth"],
+    ["lounge", "🎷 101.7 Jazz & Soul"],
+    ["underground", "⚡ 104.3 Art-Rock"],
+    ["vinyl", "💿 94.7 Full Album"],
+    ["newwax", "✨ 107.1 Fresh Rips"],
+  ].map(([sid, lbl]) =>
+    `<button class="btn ${curSt === sid ? 'active-chip' : ''}" onclick="apiPost('api/tvs/marantz/action',{action:'tune_station',value:'${sid}'})">${esc(lbl)}</button>`
+  ).join("");
+  const smUp = String(d.sound_mode || "").toUpperCase();
+  const soundModes = [
+    ["STEREO", "Stereo (2.0)"],
+    ["DIRECT", "Direct"],
+    ["PURE DIRECT", "Pure Direct"],
+    ["VIRTUAL", "Virtual"],
+  ].map(([val, lbl]) =>
+    `<button class="btn ${smUp === val ? 'active-chip' : ''}" onclick="apiPost('api/tvs/marantz/action',{action:'set_sound_mode',value:'${val}'})">${esc(lbl)}</button>`
+  ).join("");
+  const ecoUp = String(d.eco || "").toUpperCase();
+  const ecoBtns = ["AUTO", "ON", "OFF"].map(val =>
+    `<button class="btn ${ecoUp === val ? 'active-chip' : ''}" onclick="apiPost('api/tvs/marantz/action',{action:'set_eco',value:'${val}'})">ECO ${val}</button>`
+  ).join("");
+  const dimMap = [["BRI", "100%"], ["DIM", "60%"], ["DAR", "30%"], ["OFF", "Display Off"]];
+  const dimBtns = dimMap.map(([val, lbl]) =>
+    `<button class="btn ${d.dimmer === (val === 'OFF' ? 'Off' : lbl) ? 'active-chip' : ''}" onclick="apiPost('api/tvs/marantz/action',{action:'set_dimmer',value:'${val}'})">${esc(lbl)}</button>`
+  ).join("");
+  const sleepBtns = [["OFF", "Sleep Off"], ["30", "30m"], ["60", "60m"], ["90", "90m"]].map(([val, lbl]) =>
+    `<button class="btn ${d.sleep === (val === 'OFF' ? 'OFF' : val + 'm') ? 'active-chip' : ''}" onclick="apiPost('api/tvs/marantz/action',{action:'set_sleep',value:'${val}'})">${esc(lbl)}</button>`
   ).join("");
   return `
     <div class="panel">
       <div class="head-row">
-        <div><div class="title">${esc(d.name)}</div><div class="sub">${esc(d.location)} · ${esc(d.ip)}</div></div>
+        <div><div class="title">${esc(d.name)}</div><div class="sub">${esc(d.location)} · ${esc(d.ip)} · Cap ${vmax} (${vmax - 80} dB)</div></div>
         <span class="badge ${pCls}">${esc(d.power)}</span>
       </div>
       <div class="kv-grid">
-        <div class="kv"><div class="k">Input</div><div class="v">${esc(d.input)}</div></div>
+        <div class="kv"><div class="k">Input · Mode</div><div class="v">${esc(d.input)} · ${esc(d.sound_mode || "Stereo")}</div></div>
+        <div class="kv"><div class="k">Now Playing</div><div class="v">${esc(d.playing || "—")}</div></div>
         <div class="kv"><div class="k">Volume</div><div class="v">${esc(d.volume)}</div></div>
-        <div class="kv"><div class="k">Mute</div><div class="v">${esc(d.mute)}</div></div>
-        <div class="kv"><div class="k">Updated</div><div class="v">${esc(d.updated)}</div></div>
+        <div class="kv"><div class="k">ECO · M-DAX · Sleep</div><div class="v">ECO ${esc(d.eco || "AUTO")} · M-DAX ${esc(d.mdax || "OFF")} · ${esc(d.sleep || "OFF")}</div></div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="section-label">📻 Forever Tunes (24/7 Owned Music Radio)</div>
+      <div class="chips">
+        ${stations}
+        <button class="btn primary" onclick="apiPost('api/tvs/marantz/action',{action:'skip_track',value:'${esc(curSt)}'})">⏭ Skip Track</button>
+        <button class="btn danger" onclick="apiPost('api/tvs/marantz/action',{action:'heos_stop'})">⏹ Stop Radio</button>
+        <a class="btn" href="https://tunes.home.arpa" target="_blank" style="text-decoration:none">Open Tuner ↗</a>
       </div>
     </div>
 
@@ -565,13 +766,24 @@ function renderMarantz(d) {
         <button class="btn good" onclick="apiPost('api/tvs/marantz/power',{mode:'on'})">☀ Power On</button>
         <button class="btn danger" onclick="apiPost('api/tvs/marantz/power',{mode:'standby'})">☾ Standby</button>
         <button class="btn" onclick="apiPost('api/tvs/marantz/key',{key:'VOL_DOWN'})">VOL −</button>
-        <button class="btn gold" onclick="apiPost('api/tvs/marantz/key',{key:'MUTE'})">🔇 Mute</button>
+        <button class="btn gold" onclick="apiPost('api/tvs/marantz/key',{key:'MUTE'})">🔇 ${d.mute === "Muted" ? "Unmute" : "Mute"}</button>
         <button class="btn" onclick="apiPost('api/tvs/marantz/key',{key:'VOL_UP'})">VOL +</button>
       </div>
-      <input class="vol-slider" type="range" min="0" max="65" value="${Math.round(d.volume_num || 25)}"
+      <input class="vol-slider" type="range" min="0" max="${vmax}" value="${Math.round(d.volume_num || 25)}"
         oninput="document.getElementById('mVolLbl').textContent=this.value+' ('+(this.value-80)+' dB)'"
         onchange="apiPost('api/tvs/marantz/action',{action:'set_volume',value:Number(this.value)})" />
-      <div class="sub">Target volume: <b id="mVolLbl">${Math.round(d.volume_num || 25)} (${Math.round(d.volume_num || 25)-80} dB)</b> (capped at 65 for safety)</div>
+      <div class="sub">Target volume: <b id="mVolLbl">${Math.round(d.volume_num || 25)} (${Math.round(d.volume_num || 25)-80} dB)</b> (AVR hardware limit: ${vmax} / ${vmax - 80} dB)</div>
+    </div>
+
+    <div class="panel">
+      <div class="section-label">2.0 Hi-Fi Signal Chain, Display &amp; Sleep</div>
+      <div class="chips" style="margin-bottom:6px">${soundModes}</div>
+      <div class="chips" style="margin-bottom:6px">
+        ${ecoBtns}
+        <button class="btn ${(d.mdax || 'OFF') === 'OFF' ? 'active-chip' : ''}" onclick="apiPost('api/tvs/marantz/action',{action:'set_mdax',value:'${(d.mdax || 'OFF') === 'OFF' ? 'LOW' : 'OFF'}'})">M-DAX: ${esc(d.mdax || "OFF")}</button>
+      </div>
+      <div class="chips" style="margin-bottom:6px">${dimBtns}</div>
+      <div class="chips">${sleepBtns}</div>
     </div>
 
     <div class="panel">
@@ -589,8 +801,16 @@ function renderAll() {
     root.innerHTML = `<div class="panel">Loading device state…</div>`;
     return;
   }
-  // Preserve Fire TV text input & screenshot while refreshing
+  // Skip clobbering DOM if user is actively editing an Ambient select/time input or typing text
+  const ambEl = document.getElementById("ftvAmbientDetails");
+  const active = document.activeElement;
+  if (d.type === "firetv" && active && ((ambEl && ambEl.contains(active) && (active.tagName === "INPUT" || active.tagName === "SELECT")) || active.id === "ftvText")) {
+    return;
+  }
+
+  // Preserve Fire TV text input, Ambient details open state, & screenshot while refreshing
   const prevTxt = document.getElementById("ftvText")?.value || "";
+  const prevAmbOpen = !!ambEl?.open;
   const prevShot = document.getElementById("ftvShot")?.src || "";
   const prevShotShow = document.getElementById("ftvShot")?.style.display === "block";
 
@@ -600,6 +820,7 @@ function renderAll() {
   else if (d.type === "marantz") root.innerHTML = renderMarantz(d);
 
   if (prevTxt && document.getElementById("ftvText")) document.getElementById("ftvText").value = prevTxt;
+  if (prevAmbOpen && document.getElementById("ftvAmbientDetails")) document.getElementById("ftvAmbientDetails").open = true;
   if (prevShotShow && prevShot && document.getElementById("ftvShot")) {
     const img = document.getElementById("ftvShot");
     img.src = prevShot;
