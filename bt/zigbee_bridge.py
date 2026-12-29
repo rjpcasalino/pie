@@ -8,7 +8,9 @@ integrated directly into the homenet BT Radar mesh & curated scene engine.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import os
 import time
 from pathlib import Path
 from typing import Any
@@ -95,6 +97,7 @@ class ZigbeeBridge:
         self.port = port
         self.data_dir = data_dir
         self.db_path = data_dir / "zigbee.db"
+        self.effects_path = data_dir / "zigbee_effects.json"
         self.node = node
         self.location = location
         self.channel = channel
@@ -153,12 +156,13 @@ class ZigbeeBridge:
         self.loop = asyncio.get_running_loop()
         self._cmd_lock = asyncio.Lock()
         self.data_dir.mkdir(parents=True, exist_ok=True)
-        try:
-            import zhaquirks  # type: ignore[import-not-found]
-            zhaquirks.setup()
-            log.info("Loaded zha-quirks device handlers")
-        except Exception as e:
-            log.warning("zha-quirks optional load skipped: %s", e)
+        if os.environ.get("BT_ZIGBEE_QUIRKS", "0") == "1":
+            try:
+                import zhaquirks  # type: ignore[import-not-found]
+                zhaquirks.setup()
+                log.info("Loaded zha-quirks device handlers")
+            except Exception as e:
+                log.warning("zha-quirks optional load skipped: %s", e)
 
         from zigpy.exceptions import FormationFailure, NetworkNotFormed  # type: ignore[import-not-found]
         from zigpy_znp.zigbee.application import ControllerApplication  # type: ignore[import-not-found]
@@ -172,7 +176,12 @@ class ZigbeeBridge:
             },
             "network": {
                 "channel": self.channel,
-                "channels": [self.channel, 15, 20, 11],
+                "channels": [self.channel, 11, 20, 25],
+                "tx_power": 20,
+                "tx_power_maximum": 20,
+            },
+            "znp_config": {
+                "tx_power": 20,
             },
             "ota": {
                 "enabled": False,
@@ -187,6 +196,15 @@ class ZigbeeBridge:
                 await self.app.connect()
                 try:
                     await self.app.start_network()
+                    ni_cur = self.app.state.network_info
+                    if len(self.app.devices) <= 1 and ni_cur.channel != self.channel:
+                        log.info(
+                            "Re-forming empty Zigbee network from ch=%s -> ch=%d at +20 dBm",
+                            ni_cur.channel,
+                            self.channel,
+                        )
+                        await self.app.form_network(fast=False)
+                        await self.app.start_network()
                 except NetworkNotFormed:
                     log.info("Zigbee network not formed yet — forming new network on channel %d", self.channel)
                     await self.app.form_network(fast=False)
@@ -195,13 +213,15 @@ class ZigbeeBridge:
                 self.online = True
                 self.last_error = ""
                 ni = self.app.state.network_info
+                coord_ieee = _norm_ieee(self.app.state.node_info.ieee)
                 log.info(
                     "Zigbee 3.0 coordinator ONLINE: ieee=%s ch=%s pan=0x%04x devices=%d",
-                    _norm_ieee(ni.ieee),
+                    coord_ieee,
                     ni.channel,
                     int(ni.pan_id),
                     max(0, len(self.app.devices) - 1),
                 )
+                self._load_and_resume_effects()
                 return
             except Exception as e:
                 self.online = False
@@ -252,7 +272,7 @@ class ZigbeeBridge:
                 "error": self.last_error or "initializing",
             }
         ni = self.app.state.network_info
-        coord_ieee = _norm_ieee(ni.ieee)
+        coord_ieee = _norm_ieee(self.app.state.node_info.ieee)
         paired = [d for ieee, d in list(self.app.devices.items()) if _norm_ieee(ieee) != coord_ieee]
         return {
             "enabled": True,
@@ -272,7 +292,7 @@ class ZigbeeBridge:
     def export_devices(self) -> list[dict[str, Any]]:
         if not self.app or not self.online:
             return []
-        coord_ieee = _norm_ieee(self.app.state.network_info.ieee)
+        coord_ieee = _norm_ieee(self.app.state.node_info.ieee)
         out: list[dict[str, Any]] = []
         for ieee, dev in list(self.app.devices.items()):
             ieee_s = _norm_ieee(ieee)
@@ -361,11 +381,65 @@ class ZigbeeBridge:
         except Exception as e:
             return {"ok": False, "error": str(e)}
 
-    def _stop_scene_sync(self, ieee_s: str) -> None:
+    def _save_effects(self) -> None:
+        try:
+            self.data_dir.mkdir(parents=True, exist_ok=True)
+            persisted = {
+                ieee: {
+                    "effect": info.get("effect"),
+                    "interval": info.get("interval"),
+                    "transition": info.get("transition"),
+                    "phase": info.get("phase", 0),
+                    **({"duration_min": info["duration_min"]} if info.get("duration_min") is not None else {}),
+                }
+                for ieee, info in self.active_effects.items()
+                if info.get("effect") and info.get("effect") != "sleep_fade"
+            }
+            self.effects_path.write_text(json.dumps(persisted, indent=2))
+        except Exception as e:
+            log.warning("Could not save Zigbee effects: %s", e)
+
+    def _load_and_resume_effects(self) -> None:
+        if not self.effects_path.is_file():
+            return
+        try:
+            saved = json.loads(self.effects_path.read_text())
+            for ieee, cfg_in in saved.items():
+                ieee_s = _norm_ieee(ieee)
+                eff_id = str(cfg_in.get("effect") or "").strip().lower()
+                if not eff_id or eff_id == "sleep_fade":
+                    continue
+                sc = get_scene(eff_id)
+                cfg = {
+                    "effect": sc["id"],
+                    "scene": sc["id"],
+                    "scene_name": sc["name"],
+                    "emoji": sc["emoji"],
+                    "node": self.node,
+                    "connected": True,
+                    "interval": max(1.5, float(cfg_in.get("interval") or sc.get("default_interval", 3.0))),
+                    "transition": max(0, min(60, int(cfg_in.get("transition") if cfg_in.get("transition") is not None else sc.get("default_transition", 10)))),
+                    "phase": int(cfg_in.get("phase", 0)),
+                    "started_ts": time.time(),
+                    "steps": 0,
+                    "current_color": sc["name"],
+                    "current_hex": sc["swatches"][0],
+                    "current_brightness": 100,
+                    "duration_min": cfg_in.get("duration_min"),
+                }
+                self.active_effects[ieee_s] = cfg
+                self._scene_tasks[ieee_s] = asyncio.create_task(self._scene_runner(ieee_s, cfg))
+                log.info("Auto-resumed Zigbee scene '%s' on %s", sc["id"], ieee_s)
+        except Exception as e:
+            log.warning("Could not resume Zigbee effects: %s", e)
+
+    def _stop_scene_sync(self, ieee_s: str, persist: bool = True) -> None:
         task = self._scene_tasks.pop(ieee_s, None)
         if task and not task.done():
             task.cancel()
-        self.active_effects.pop(ieee_s, None)
+        removed = self.active_effects.pop(ieee_s, None)
+        if persist and removed is not None:
+            self._save_effects()
 
     async def _send_zcl_step(self, dev: Any, step: dict[str, Any]) -> None:
         ep = _find_light_endpoint(dev)
@@ -374,7 +448,7 @@ class ZigbeeBridge:
         in_c = ep.in_clusters
         ccaps = _color_capabilities(ep)
         trans = max(0, min(65535, int(step.get("transition", 8))))
-        if step.get("power") is False:
+        if step.get("power") is False or step.get("done"):
             if CLUSTER_ON_OFF in in_c:
                 await in_c[CLUSTER_ON_OFF].off()
             return
@@ -384,7 +458,7 @@ class ZigbeeBridge:
             lvl = max(1, min(254, round(max(1, min(100, int(step["brightness"]))) * 254 / 100)))
             await in_c[CLUSTER_LEVEL].move_to_level_with_on_off(level=lvl, transition_time=trans)
         if CLUSTER_COLOR in in_c:
-            if step.get("mode") == "ct" and step.get("kelvin") and ccaps.get("ct"):
+            if step.get("mode") in ("ct", "temp") and step.get("kelvin") and ccaps.get("ct"):
                 mired = max(153, min(500, round(1_000_000 / max(1800, min(6500, int(step["kelvin"]))))))
                 await in_c[CLUSTER_COLOR].move_to_color_temp(color_temp_mireds=mired, transition_time=trans)
             elif step.get("hex") and ccaps.get("xy"):
@@ -396,15 +470,23 @@ class ZigbeeBridge:
             while ieee_s in self.active_effects:
                 dev = self._get_device(ieee_s)
                 if dev is None:
-                    break
+                    await asyncio.sleep(3.0)
+                    continue
                 now_ts = time.time()
                 step = compute_scene_step(cfg["effect"], now_ts, cfg.get("started_ts", now_ts), cfg)
                 try:
                     await self._send_zcl_step(dev, step)
                     cfg["steps"] = int(cfg.get("steps", 0)) + 1
+                    cfg["connected"] = True
                     cfg["current_color"] = step.get("label") or step.get("hex") or ""
+                    if step.get("hex"):
+                        cfg["current_hex"] = step["hex"]
+                    if step.get("brightness") is not None:
+                        cfg["current_brightness"] = int(step["brightness"])
                     cfg["last_step_ts"] = now_ts
+                    cfg["last_error"] = ""
                 except Exception as e:
+                    cfg["last_error"] = str(e)
                     log.debug("Zigbee scene step error on %s: %s", ieee_s, e)
                 if step.get("done"):
                     break
@@ -412,8 +494,11 @@ class ZigbeeBridge:
         except asyncio.CancelledError:
             pass
         finally:
-            self.active_effects.pop(ieee_s, None)
-            self._scene_tasks.pop(ieee_s, None)
+            if self.active_effects.get(ieee_s) is cfg:
+                self.active_effects.pop(ieee_s, None)
+                self._save_effects()
+            if self._scene_tasks.get(ieee_s) is asyncio.current_task():
+                self._scene_tasks.pop(ieee_s, None)
 
     def command(self, mac: str, action: str, params: dict[str, Any]) -> dict[str, Any]:
         ieee_s = _norm_ieee(mac)
@@ -444,15 +529,19 @@ class ZigbeeBridge:
                     "scene_name": sc["name"],
                     "emoji": sc["emoji"],
                     "node": self.node,
+                    "connected": True,
                     "interval": max(1.5, float(params.get("interval", sc.get("default_interval", 3.0)))),
                     "transition": max(0, min(60, int(params.get("transition", sc.get("default_transition", 10))))),
                     "phase": int(params.get("phase", 0)),
                     "started_ts": time.time(),
                     "steps": 0,
                     "current_color": sc["name"],
+                    "current_hex": sc["swatches"][0],
+                    "current_brightness": 100,
                     "duration_min": params.get("duration_min"),
                 }
                 self.active_effects[ieee_s] = cfg
+                self._save_effects()
                 self._scene_tasks[ieee_s] = asyncio.create_task(self._scene_runner(ieee_s, cfg))
                 return {"ok": True, "node": self.node, "mac": ieee_s, "action": "silabs_light_scene_start", "scene": sc["id"], "effect": dict(cfg)}
 

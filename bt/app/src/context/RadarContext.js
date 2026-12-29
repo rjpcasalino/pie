@@ -234,12 +234,49 @@ export function RadarProvider({ children }) {
     }
   }, [hubUrl, refresh, showToast]);
 
+  const permitZigbeeJoin = useCallback(
+    async (seconds = 120) => {
+      try {
+        const res = await api.zigbeePermitJoin(hubUrl, seconds);
+        showToast(
+          res.ok
+            ? seconds > 0
+              ? `📡 Zigbee pairing open for ${seconds}s — power-cycle bulb 5× ON/OFF to pair.`
+              : "Zigbee pairing closed."
+            : `Zigbee pairing error: ${res.error || "unknown"}`
+        );
+        await refresh(false);
+        return res;
+      } catch (e) {
+        showToast(`Zigbee error: ${e.message}`);
+        return { ok: false, error: e.message };
+      }
+    },
+    [hubUrl, refresh, showToast]
+  );
+
+  const removeZigbeeDevice = useCallback(
+    async (ieee) => {
+      try {
+        const res = await api.zigbeeRemoveDevice(hubUrl, ieee);
+        showToast(res.ok ? `Removed Zigbee device ${ieee}.` : `Remove failed: ${res.error || "unknown"}`);
+        await refresh(false);
+        return res;
+      } catch (e) {
+        showToast(`Remove error: ${e.message}`);
+        return { ok: false, error: e.message };
+      }
+    },
+    [hubUrl, refresh, showToast]
+  );
+
   const value = {
     hubUrl,
     setHubUrl,
     pollMs,
     setPollMs,
     stats,
+    zigbee: (stats && stats.zigbee) || null,
     devices,
     isLoading,
     isRefreshing,
@@ -261,21 +298,31 @@ export function RadarProvider({ children }) {
     allFancyLinkXmas,
     flashNotify,
     toggleSchedule,
+    permitZigbeeJoin,
+    removeZigbeeDevice,
     runBatchProbe,
-    fetchDeviceDetail: (mac) => api.fetchDeviceDetail(hubUrl, mac),
-    updateDeviceMeta: async (mac, meta) => {
-      const res = await api.updateDeviceMeta(hubUrl, mac, meta);
-      await refresh(false);
-      return res;
-    },
-    probeDevice: async (mac) => {
-      const res = await api.probeDevice(hubUrl, mac);
-      await refresh(false);
-      return res;
-    },
-    gattRead: (mac, uuid) => api.gattRead(hubUrl, mac, uuid),
-    gattWrite: (mac, uuid, hex, response) =>
-      api.gattWrite(hubUrl, mac, uuid, hex, response),
+    fetchDeviceDetail: useCallback((mac) => api.fetchDeviceDetail(hubUrl, mac), [hubUrl]),
+    updateDeviceMeta: useCallback(
+      async (mac, meta) => {
+        const res = await api.updateDeviceMeta(hubUrl, mac, meta);
+        await refresh(false);
+        return res;
+      },
+      [hubUrl, refresh]
+    ),
+    probeDevice: useCallback(
+      async (mac) => {
+        const res = await api.probeDevice(hubUrl, mac);
+        await refresh(false);
+        return res;
+      },
+      [hubUrl, refresh]
+    ),
+    gattRead: useCallback((mac, uuid) => api.gattRead(hubUrl, mac, uuid), [hubUrl]),
+    gattWrite: useCallback(
+      (mac, uuid, hex, response) => api.gattWrite(hubUrl, mac, uuid, hex, response),
+      [hubUrl]
+    ),
   };
 
   return <RadarContext.Provider value={value}>{children}</RadarContext.Provider>;

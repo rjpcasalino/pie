@@ -19,6 +19,7 @@ export default function ControlsScreen() {
   const isWide = width >= 880;
   const {
     devices,
+    zigbee,
     scenes,
     schedules,
     syncMode,
@@ -30,23 +31,28 @@ export default function ControlsScreen() {
     allFancyLinkWarmWhite,
     flashNotify,
     toggleSchedule,
+    permitZigbeeJoin,
+    removeZigbeeDevice,
   } = useRadar();
   const [bulkBusy, setBulkBusy] = useState("");
+  const [zbBusy, setZbBusy] = useState(false);
 
   const controllable = devices.filter(
     (d) => !d.hidden && d.controllable_profile && d.controllable_profile !== "gatt_writable"
   );
-  // Put FancyLink lights first, then Hatch, SwitchBot, Govee
+  // Deterministic order (pinned -> profile -> label/name -> MAC) so cards NEVER jump when RSSI fluctuates
   const rank = { silabs_light: 0, hatch: 1, switchbot: 2, govee: 3, immediate_alert: 4 };
+  const stableKey = (d) => `${(d.label || d.name || "").toLowerCase()}\u0000${(d.mac || "").toUpperCase()}`;
   controllable.sort(
     (a, b) =>
+      (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) ||
       (rank[a.controllable_profile] ?? 9) - (rank[b.controllable_profile] ?? 9) ||
-      (b.rssi_last ?? -120) - (a.rssi_last ?? -120)
+      stableKey(a).localeCompare(stableKey(b))
   );
 
-  const shades = devices.filter(
-    (d) => !d.hidden && ((d.vendor || "").includes("Hunter Douglas") || (d.name || "").startsWith("ARI:"))
-  );
+  const shades = devices
+    .filter((d) => !d.hidden && ((d.vendor || "").includes("Hunter Douglas") || (d.name || "").startsWith("ARI:")))
+    .sort((a, b) => stableKey(a).localeCompare(stableKey(b)));
 
   const activeAllScene = (() => {
     const running = controllable
@@ -80,7 +86,7 @@ export default function ControlsScreen() {
       <View style={styles.header}>
         <Text style={styles.title}>⚡ Smart Home Controls</Text>
         <Text style={styles.sub}>
-          Direct local BLE control across all mesh nodes — no cloud required.
+          Direct local BLE &amp; Zigbee 3.0 control across all mesh nodes — no cloud required.
         </Text>
         <View style={styles.bulkRow}>
           <TouchableOpacity
@@ -147,6 +153,56 @@ export default function ControlsScreen() {
         />
       </View>
 
+      {zigbee && zigbee.enabled ? (
+        <View style={styles.shadesCard}>
+          <View style={styles.schedRow}>
+            <Text style={styles.secTitle}>
+              🐝 ZIGBEE 3.0 COORDINATOR ({(zigbee.node || "bufflehead").toUpperCase()} · CH {zigbee.channel ?? 25})
+            </Text>
+            <Text style={[styles.schedBadge, zigbee.online ? styles.schedOn : styles.schedOff]}>
+              {zigbee.online
+                ? zigbee.permit_join_remaining > 0
+                  ? `PAIRING ${zigbee.permit_join_remaining}s`
+                  : `ONLINE · ${zigbee.device_count ?? 0} PAIRED`
+                : "OFFLINE"}
+            </Text>
+          </View>
+          <Text style={styles.shadesSub}>
+            {zigbee.online
+              ? "Click Pair, then power-cycle your Zigbee bulb 5× ON/OFF (1–2s apart) until it flashes. Paired bulbs appear in Smart Home Controls automatically."
+              : `Coordinator initializing or offline${zigbee.error ? `: ${zigbee.error}` : ""}`}
+          </Text>
+          <View style={styles.bulkRow}>
+            <TouchableOpacity
+              style={[
+                styles.bulkBtn,
+                zigbee.permit_join_remaining > 0 ? styles.bulkDanger : styles.bulkWarm,
+                (!zigbee.online || zbBusy) && { opacity: 0.6 },
+              ]}
+              disabled={!zigbee.online || zbBusy}
+              onPress={async () => {
+                setZbBusy(true);
+                try {
+                  await permitZigbeeJoin(zigbee.permit_join_remaining > 0 ? 0 : 120);
+                } finally {
+                  setZbBusy(false);
+                }
+              }}
+            >
+              {zbBusy ? (
+                <ActivityIndicator size="small" color="#0b1020" />
+              ) : (
+                <Text style={zigbee.permit_join_remaining > 0 ? styles.bulkDangerText : styles.bulkWarmText}>
+                  {zigbee.permit_join_remaining > 0
+                    ? `⏹ Stop Pairing (${zigbee.permit_join_remaining}s)`
+                    : "📡 Pair Zigbee Device (120s)"}
+                </Text>
+              )}
+            </TouchableOpacity>
+          </View>
+        </View>
+      ) : null}
+
       {controllable.length === 0 ? (
         <View style={styles.emptyCard}>
           <Text style={styles.emptyText}>
@@ -165,7 +221,7 @@ export default function ControlsScreen() {
                       {d.label || d.name || d.device_type || d.mac}
                     </Text>
                     <Text style={styles.devMeta} numberOfLines={1}>
-                      ⚡ {ctrlLabel(d)} · 📡 {node} ·{" "}
+                      {d.transport === "Zigbee" ? "🐝 Zigbee" : `⚡ ${ctrlLabel(d)}`} · 📡 {node} ·{" "}
                       <Text style={{ color: rssiColor(d.rssi_last) }}>
                         {d.rssi_last != null ? `${d.rssi_last} dBm` : "--"}
                       </Text>{" "}

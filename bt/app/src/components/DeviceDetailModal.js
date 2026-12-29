@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from "react";
+import React, { useEffect, useState, useCallback, useRef } from "react";
 import {
   Modal,
   View,
@@ -33,27 +33,40 @@ export default function DeviceDetailModal() {
   const [gattMsg, setGattMsg] = useState(null);
   const [hexInputs, setHexInputs] = useState({});
   const [showRaw, setShowRaw] = useState(false);
+  const loadedMacRef = useRef(null);
 
-  const load = useCallback(async () => {
-    if (!selectedMac) return;
-    setLoading(true);
-    try {
-      const data = await fetchDeviceDetail(selectedMac);
-      setDetail(data);
-      setLabel((data && data.device && data.device.label) || "");
-    } catch (e) {
-      showToast(`Failed to load device: ${e.message}`);
-    } finally {
-      setLoading(false);
-    }
-  }, [selectedMac, fetchDeviceDetail, showToast]);
+  const load = useCallback(
+    async (syncLabel = false) => {
+      if (!selectedMac) return;
+      setLoading(true);
+      try {
+        const data = await fetchDeviceDetail(selectedMac);
+        setDetail(data);
+        if (syncLabel || loadedMacRef.current !== selectedMac) {
+          loadedMacRef.current = selectedMac;
+          setLabel((data && data.device && data.device.label) || "");
+        }
+      } catch (e) {
+        showToast(`Failed to load device: ${e.message}`);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [selectedMac, fetchDeviceDetail, showToast]
+  );
 
   useEffect(() => {
     setGattMsg(null);
     setShowRaw(false);
-    if (selectedMac) load();
-    else setDetail(null);
-  }, [selectedMac, load]);
+    if (selectedMac) {
+      load(true);
+    } else {
+      loadedMacRef.current = null;
+      setDetail(null);
+    }
+    // Intentionally depend ONLY on selectedMac so background 4s poll ticks never reset the user's TextInput cursor/text!
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedMac]);
 
   if (!selectedMac) return null;
 
@@ -64,7 +77,7 @@ export default function DeviceDetailModal() {
   const onSaveLabel = async () => {
     await updateDeviceMeta(selectedMac, { label: label.trim(), pinned: !!label.trim() });
     showToast("Saved device label.");
-    load();
+    load(true);
   };
 
   const onTogglePin = async () => {

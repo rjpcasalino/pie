@@ -104,3 +104,17 @@ export const updateSchedules = (baseUrl, body) =>
     method: "POST",
     body: JSON.stringify(body),
   });
+
+export const fetchZigbeeStatus = (baseUrl) => req(baseUrl, "/api/zigbee/status");
+
+export const zigbeePermitJoin = (baseUrl, seconds = 120) =>
+  req(baseUrl, "/api/zigbee/permit-join", {
+    method: "POST",
+    body: JSON.stringify({ seconds }),
+  });
+
+export const zigbeeRemoveDevice = (baseUrl, ieee) =>
+  req(baseUrl, "/api/zigbee/remove", {
+    method: "POST",
+    body: JSON.stringify({ ieee }),
+  });
