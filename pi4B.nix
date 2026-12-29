@@ -39,6 +39,14 @@ let
       ${pkgs.psmisc}/bin/killall -q chromium-browser || true
       ${pkgs.psmisc}/bin/killall -q chromium || true
       sleep 0.5
+      if ${pkgs.util-linux}/bin/mountpoint -q /mnt/usb; then
+        CACHE_DIR="/mnt/usb/cache/chromium"
+        PROFILE_DIR="/mnt/usb/chromium-profile"
+        mkdir -p "$CACHE_DIR" "$PROFILE_DIR"
+      else
+        CACHE_DIR="/tmp/chromium-cache"
+        PROFILE_DIR="$HOME/.config/chromium"
+      fi
       ${pkgs.chromium}/bin/chromium \
         --no-first-run \
         --disable-session-crashed-bubble \
@@ -49,8 +57,9 @@ let
         --ozone-platform=wayland \
         --disable-gpu-compositing \
         --force-device-scale-factor=0.85 \
-        --disk-cache-dir=/tmp/chromium-cache \
-        --disk-cache-size=134217728 \
+        --user-data-dir="$PROFILE_DIR" \
+        --disk-cache-dir="$CACHE_DIR" \
+        --disk-cache-size=536870912 \
         --remote-debugging-port=9222 \
         --alsa-output-device=default \
         "https://dash.home.arpa" &
@@ -58,13 +67,21 @@ let
     fi
 
     # Match the target URL substring and activate its tab (or open lazily via CDP)
-    case "$MODE" in
-      1) MATCH="dash.home.arpa";   URL="https://dash.home.arpa" ;;
-      2) MATCH="127.0.0.1:8097";   URL="http://127.0.0.1:8097" ;;
-      3) MATCH="toons.home.arpa";  URL="https://toons.home.arpa" ;;
-      4) MATCH="yang.home.arpa";   URL="https://yang.home.arpa" ;;
-      5) MATCH="status.home.arpa"; URL="https://status.home.arpa/status/homenet" ;;
-    esac
+    # Mode 3 (Forever Toons) launches directly in native hardware mpv via porthole-tv
+    # instead of Chromium software hls.js (~95% CPU on Pi 4 without GPU compositing)
+    if [ "$MODE" = "3" ]; then
+      for tid in $(${pkgs.curl}/bin/curl -sf http://127.0.0.1:9222/json/list | ${pkgs.jq}/bin/jq -r '.[] | select(.type=="page" and (.url | contains("toons.home.arpa"))) | .id'); do
+        ${pkgs.curl}/bin/curl -sf "http://127.0.0.1:9222/json/close/$tid" >/dev/null 2>&1 || true
+      done
+      MATCH="127.0.0.1:8097"; URL="http://127.0.0.1:8097"
+    else
+      case "$MODE" in
+        1) MATCH="dash.home.arpa";   URL="https://dash.home.arpa" ;;
+        2) MATCH="127.0.0.1:8097";   URL="http://127.0.0.1:8097" ;;
+        4) MATCH="yang.home.arpa";   URL="https://yang.home.arpa" ;;
+        5) MATCH="status.home.arpa"; URL="https://status.home.arpa/status/homenet" ;;
+      esac
+    fi
 
     TAB_ID=$(${pkgs.curl}/bin/curl -sf http://127.0.0.1:9222/json/list | ${pkgs.jq}/bin/jq -r --arg m "$MATCH" 'first(.[] | select(.type=="page" and (.url | contains($m))) | .id) // empty')
     if [ -n "$TAB_ID" ]; then
@@ -72,18 +89,39 @@ let
     else
       ${pkgs.curl}/bin/curl -sf -X PUT "http://127.0.0.1:9222/json/new?$URL" >/dev/null 2>&1 || true
     fi
+
+    if [ "$MODE" = "3" ]; then
+      ${pkgs.curl}/bin/curl -sf -X POST http://127.0.0.1:8097/api/play \
+        -H "Content-Type: application/json" \
+        -d '{"url":"https://toons.home.arpa/stream.ts","title":"99.1 Forever Toons — Live"}' >/dev/null 2>&1 || true
+    fi
   '';
 in
 {
   # Use 6.12 LTS kernel (<64 MB) so U-Boot doesn't overflow FDT/initrd memory (6.18.64 is 68 MB)
   boot.kernelPackages = lib.mkForce pkgs.linuxPackages_6_12;
 
-  # Mount the 128 GB USB 3.2 drive at /mnt/usb for kiosk caches & backups (saves microSD wear)
+  # Mount the 240 GB SATA III USB 3.0 SSD at /mnt/usb to offload writes & save microSD wear
   fileSystems."/mnt/usb" = {
     device = "/dev/disk/by-label/PORTHOLE_ROOT";
     fsType = "ext4";
-    options = [ "nofail" "noatime" ];
+    options = [ "nofail" "noatime" "discard" ];
   };
+
+  # Bind-mount persistent systemd journal onto the SSD (zero journal wear on microSD)
+  fileSystems."/var/log/journal" = {
+    device = "/mnt/usb/journal";
+    fsType = "none";
+    options = [ "bind" "nofail" "x-systemd.requires-mounts-for=/mnt/usb" ];
+  };
+
+  services.journald.settings.Journal = {
+    SystemMaxUse = "300M";
+    RuntimeMaxUse = "64M";
+  };
+
+  # Weekly TRIM on the UASP SATA III SSD
+  services.fstrim.enable = true;
 
   networking.hostName = lib.mkForce "porthole";
   powerManagement.cpuFreqGovernor = "performance";
@@ -143,6 +181,7 @@ in
 
   environment.sessionVariables = {
     EDITOR = "vim";
+    XDG_CACHE_HOME = "/mnt/usb/cache";
   };
 
   programs.zsh = {
@@ -324,13 +363,43 @@ in
 
   services.libinput.enable = true;
 
-  # mpv live-stream reconnect/cache config for Jellyfin Desktop + USB cache/backup dirs
+  # SSD offload dirs (journal, caches, Chromium profile, DVR recordings) + legacy mpv.conf
   systemd.tmpfiles.rules = [
+    "d /mnt/usb/journal 2755 root systemd-journal -"
+    "d /mnt/usb/cache 0755 rjpc users -"
     "d /mnt/usb/cache/chromium 0755 rjpc users -"
+    "d /mnt/usb/chromium-profile 0755 rjpc users -"
+    "d /mnt/usb/recordings 0755 rjpc users -"
     "d /mnt/usb/backups 0755 rjpc users -"
     "d /home/rjpc/.local/share/jellyfin-desktop 0755 rjpc users -"
     "f+ /home/rjpc/.local/share/jellyfin-desktop/mpv.conf 0644 rjpc users - profile=fast\\nhwdec=no\\nvd-lavc-fast=yes\\nvd-lavc-skiploopfilter=nonref\\ncache=yes\\ndemuxer-max-bytes=150MiB\\ndemuxer-max-back-bytes=50MiB\\nstream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_delay_max=5\\n"
   ];
+
+  # Rolling 150 GB FIFO cap on /mnt/usb/recordings so manual DVR never overflows the 240 GB SSD
+  systemd.services.porthole-dvr-prune = {
+    description = "Prune oldest porthole-tv DVR recordings if /mnt/usb/recordings exceeds 150 GB";
+    serviceConfig.Type = "oneshot";
+    script = ''
+      DIR="/mnt/usb/recordings"
+      MAX_KB=$((150 * 1024 * 1024))
+      [ -d "$DIR" ] || exit 0
+      while true; do
+        USED_KB=$(${pkgs.coreutils}/bin/du -sk "$DIR" | ${pkgs.gawk}/bin/awk '{print $1}')
+        [ "$USED_KB" -le "$MAX_KB" ] && break
+        OLDEST=$(${pkgs.findutils}/bin/find "$DIR" -maxdepth 1 -type f -printf '%T@ %p\n' | ${pkgs.coreutils}/bin/sort -n | ${pkgs.coreutils}/bin/head -n1 | ${pkgs.coreutils}/bin/cut -d' ' -f2-)
+        [ -n "$OLDEST" ] || break
+        echo "Pruning oldest recording ($USED_KB KB > $MAX_KB KB): $OLDEST"
+        rm -f "$OLDEST"
+      done
+    '';
+  };
+  systemd.timers.porthole-dvr-prune = {
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnCalendar = "daily";
+      Persistent = true;
+    };
+  };
 
   # Glances API v4 provided by ./pi-glances.nix for uniform Raspberry Pi model reporting
 

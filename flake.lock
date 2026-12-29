@@ -111,6 +111,35 @@
         "url": "https://flakehub.com/f/hercules-ci/flake-parts/0.1"
       }
     },
+    "forever-toons": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1798509835,
+        "narHash": "sha256-85EWXRYn5q57SJpAKJBfZ7qqOjt0r0fK6CHXs1ep6As=",
+        "ref": "main",
+        "rev": "5626a89892bcbed67d2688ef21c367755bc7517a",
+        "revCount": 16,
+        "type": "git",
+        "url": "ssh://forgejo@git.home.arpa/rjpc/forever-toons.git"
+      },
+      "original": {
+        "ref": "main",
+        "type": "git",
+        "url": "ssh://forgejo@git.home.arpa/rjpc/forever-toons.git"
+      }
+    },
+    "forever-tunes": {
+      "flake": false,
+      "locked": {
+        "narHash": "sha256-0p898Zobtcz4jgurpMxeYeYVOJp6CLmebEyLhebW9PI=",
+        "path": "/home/rjpc/git/personal/forever-tunes",
+        "type": "path"
+      },
+      "original": {
+        "path": "/home/rjpc/git/personal/forever-tunes",
+        "type": "path"
+      }
+    },
     "git-hooks-nix": {
       "inputs": {
         "flake-compat": "flake-compat",
@@ -253,6 +282,8 @@
     "root": {
       "inputs": {
         "determinate": "determinate",
+        "forever-toons": "forever-toons",
+        "forever-tunes": "forever-tunes",
         "nixos-hardware": "nixos-hardware",
         "nixpkgs": "nixpkgs_3"
       }

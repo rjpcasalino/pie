@@ -206,8 +206,9 @@
   services.smartd = {
     enable = true;
     autodetect = true;
-    # Weekly short self-test (Sun 03:00), temp warn at 50C / crit at 55C, skip sleeping drives
-    defaults.monitored = "-a -o on -S on -n standby,q -s S/../../7/03 -W 4,50,55";
+    # Weekly short self-test (Sun 03:00), temp warn at 50C / crit at 55C, skip sleeping drives,
+    # and mark autodetected USB/cold disks removable so unplugging a cold backup drive never spams open() errors
+    defaults.monitored = "-d removable -a -o on -S on -n standby,q -s S/../../7/03 -W 4,50,55";
     devices = [
       {
         device = "/dev/disk/by-id/usb-TM_D4_SSD_20261022169D-0:0";
@@ -459,9 +460,10 @@
     environment.IMMICH_MACHINE_LEARNING_URL = lib.mkForce "http://yang.home.arpa:3003";
   };
 
-  ## PLUG-AND-INGEST SD/MICROSD CAMERA CARD DROP-BOX + PERSISTENT 2.5GbE USB NIC NAME
+  ## PLUG-AND-INGEST SD/MICROSD CAMERA CARD DROP-BOX + PERSISTENT 2.5GbE USB NIC NAME + WD MY BOOK USB MASS-STORAGE CAP
   services.udev.extraRules = ''
     SUBSYSTEM=="net", ACTION=="add", ATTR{address}=="5c:85:7e:36:e6:48", NAME="eth25g0"
+    ACTION=="add|change", SUBSYSTEM=="block", KERNEL=="sd[a-z]", ATTRS{idVendor}=="1058", ATTRS{idProduct}=="25ee", ATTR{queue/max_sectors_kb}="240"
     SUBSYSTEM=="block", KERNEL=="mmcblk[0-9]p[0-9]*", ACTION=="add", TAG+="systemd", ENV{SYSTEMD_WANTS}+="sdcard-ingest@%k.service"
   '';
 
