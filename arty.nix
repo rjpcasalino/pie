@@ -772,6 +772,26 @@ in
       jetbrains-mono
       commit-mono
     ];
+
+    # Match zits crisp browser font rendering & defaults
+    fontconfig = {
+      enable = true;
+      antialias = true;
+      hinting = {
+        enable = true;
+        style = "slight";
+      };
+      subpixel = {
+        rgba = "rgb";
+        lcdfilter = "default";
+      };
+      defaultFonts = {
+        serif = [ "Liberation Serif" "Noto Serif" ];
+        sansSerif = [ "Liberation Sans" "Noto Sans" ];
+        monospace = [ "Liberation Mono" "Noto Sans Mono" ];
+        emoji = [ "Noto Color Emoji" ];
+      };
+    };
   };
 
   services.xserver.enable = true;
@@ -1175,6 +1195,9 @@ EOF
             allow_session_lock_restore = true,
             key_press_enables_dpms = true,
             mouse_move_enables_dpms = true,
+        },
+        xwayland = {
+            force_zero_scaling = true,
         },
     })
 
