@@ -218,24 +218,28 @@
         device = "/dev/disk/by-id/usb-TM_D4_SSD_20261022169D-0:1";
         options = "-d sntasmedia -a -W 5,65,75";
       }
+      {
+        device = "/dev/disk/by-id/usb-TM_D4_SSD_20261022169D-0:2";
+        options = "-d sntasmedia -a -W 5,65,75";
+      }
     ];
   };
   services.btrfs.autoScrub = {
     enable = true;
     interval = "monthly";
-    fileSystems = [ "/mnt/mybook" "/mnt/nvme-apps" ];
+    fileSystems = [ "/mnt/mybook" "/mnt/nvme-apps" "/mnt/nvme-dvr" ];
   };
 
   ## MINIDLNA
   services.minidlna = {
     enable = true;
     openFirewall = true;
-    settings.media_dir = [ "/mnt/mybook/media" "/mnt/nvme-apps/photos" ];
+    settings.media_dir = [ "/mnt/mybook/media" "/mnt/nvme-dvr" "/mnt/nvme-apps/photos" ];
     settings.inotify = "yes";
   };
   systemd.services.minidlna = {
-    after = [ "mnt-mybook.mount" "mnt-nvme\\x2dapps.mount" ];
-    wants = [ "mnt-mybook.mount" "mnt-nvme\\x2dapps.mount" ];
+    after = [ "mnt-mybook.mount" "mnt-nvme\\x2dapps.mount" "mnt-nvme\\x2ddvr.mount" ];
+    wants = [ "mnt-mybook.mount" "mnt-nvme\\x2dapps.mount" "mnt-nvme\\x2ddvr.mount" ];
   };
 
   ## JELLYFIN MEDIA & LIVE OTA TV SERVER (Intel Quick Sync VAAPI)
@@ -243,15 +247,15 @@
     enable = true;
     openFirewall = true;
   };
-  users.users.jellyfin.extraGroups = [ "video" "render" ];
+  users.users.jellyfin.extraGroups = [ "video" "render" "users" ];
   fileSystems."/var/cache/jellyfin/transcodes" = {
     device = "tmpfs";
     fsType = "tmpfs";
     options = [ "size=8G" "mode=0750" "uid=jellyfin" "gid=jellyfin" ];
   };
   systemd.services.jellyfin = {
-    after = [ "mnt-mybook.mount" "var-cache-jellyfin-transcodes.mount" ];
-    wants = [ "mnt-mybook.mount" "var-cache-jellyfin-transcodes.mount" ];
+    after = [ "mnt-mybook.mount" "mnt-nvme\\x2ddvr.mount" "var-cache-jellyfin-transcodes.mount" ];
+    wants = [ "mnt-mybook.mount" "mnt-nvme\\x2ddvr.mount" "var-cache-jellyfin-transcodes.mount" ];
     environment.LIBVA_DRIVER_NAME = "iHD";
   };
   systemd.services.jellyfin-iptv-epg = {
@@ -278,7 +282,7 @@
     serviceConfig = {
       Type = "oneshot";
       User = "rjpc";
-      ExecStart = "${pkgs.python3Packages.subliminal}/bin/subliminal download -l en /mnt/mybook/media/TV /mnt/mybook/media/Movies";
+      ExecStart = "${pkgs.python3Packages.subliminal}/bin/subliminal download -l en /mnt/mybook/media/TV /mnt/mybook/media/Movies /mnt/nvme-dvr/TV /mnt/nvme-dvr/Movies";
     };
   };
   systemd.timers.jellyfin-subtitles = {
@@ -293,15 +297,16 @@
   ## FOREVER TOONS — 24/7 CLASSIC CARTOON BROADCAST, VAULT & MeTV TOONS DVR (:8097 -> https://toons.home.arpa)
   systemd.services.forever-toons = {
     description = "Forever Toons 24/7 Virtual Cartoon Channel, Vault & MeTV Toons DVR";
-    after = [ "network-online.target" "mnt-mybook.mount" ];
-    wants = [ "network-online.target" "mnt-mybook.mount" ];
+    after = [ "network-online.target" "mnt-mybook.mount" "mnt-nvme\\x2ddvr.mount" ];
+    wants = [ "network-online.target" "mnt-mybook.mount" "mnt-nvme\\x2ddvr.mount" ];
     wantedBy = [ "multi-user.target" ];
     environment = {
       LIBVA_DRIVER_NAME = "iHD";
       TOONS_PORT = "8097";
       TOONS_DATA_DIR = "/var/lib/forever-toons";
       TOONS_HLS_DIR = "/run/forever-toons/hls";
-      TOONS_VAULT_DIR = "/mnt/mybook/media/Toons";
+      TOONS_VAULT_DIR = "/mnt/nvme-dvr/Toons";
+      TOONS_SCAN_DIRS = "/mnt/mybook/media/TV/Looney Tunes (1930),/mnt/mybook/media/TV/Tiny Toon Adventures (1990),/mnt/mybook/media/TV/Rocko's Modern Life (1993),/mnt/mybook/media/TV/Jonny Quest (1964),/mnt/mybook/media/TV/Robotech (1985),/mnt/mybook/media/TV/Macross Plus (1994),/mnt/nvme-dvr/Toons,/mnt/mybook/media/Toons";
       TOONS_FFMPEG = "${pkgs.jellyfin-ffmpeg}/bin/ffmpeg";
       TOONS_FFPROBE = "${pkgs.jellyfin-ffmpeg}/bin/ffprobe";
       TOONS_VISION_URL = "http://yang.home.arpa:11434";
@@ -1128,10 +1133,11 @@
       {
         # Note: /mnt/wdblack is the bind mount of /mnt/nvme-apps (D4 SSD Bay 2, 1TB Optimus 5100);
         # GNU df deduplicates same-device mounts to the shorter path, so Homepage fsSize() keys it as /mnt/wdblack.
+        # /mnt/nvme-dvr is D4 SSD Bay 3 (1TB Lexar NQ780) for Forever Toons DVR, Live TV DVR & fast ripped media.
         resources = {
           label = "D4 SSD (NVMe)";
           expanded = true;
-          disk = [ "/mnt/wdblack" "/mnt/nvme-fast" ];
+          disk = [ "/mnt/wdblack" "/mnt/nvme-dvr" "/mnt/nvme-fast" ];
         };
       }
       {

@@ -20,28 +20,34 @@
       fsType = "vfat";
     };
   
-  fileSystems."/mnt/sdb1" =
-    { device = "/dev/disk/by-uuid/5C67-9F0C";
-      fsType = "exfat";
-      options = [ "nofail" ];
-    };
-
-  fileSystems."/mnt/sdc1" =
-    { device = "/dev/disk/by-uuid/7BBF-B8D5";
-      fsType = "exfat";
-      options = [ "nofail" ];
-    };
-
-  fileSystems."/mnt/sdd1" =
-    { device = "/dev/disk/by-uuid/e78fd6ed-6186-408a-bf01-47f4f432e0ea";
+  ## TERRAMASTER D4 SSD (10Gbps UASP NVMe Enclosure)
+  # Bay 1: WD Blue SN550 500GB (ext4 scratch / fast flash)
+  fileSystems."/mnt/nvme-fast" =
+    { device = "/dev/disk/by-uuid/adbbcd29-3589-4387-95ac-091ac8fbb58b";
       fsType = "ext4";
-      options = [ "nofail" ];
+      options = [ "noatime" "nofail" ];
     };
 
+  # Bay 2: SanDisk Optimus 5100 1TB (Btrfs zstd — Immich, Kiwix, OPDS, Photos, Backups)
+  fileSystems."/mnt/nvme-apps" =
+    { device = "/dev/disk/by-uuid/4da9c429-4a07-49ab-8675-cbabd25e41d1";
+      fsType = "btrfs";
+      options = [ "compress=zstd" "noatime" "nofail" ];
+    };
+
+  # Bay 3: Lexar NQ780 1TB (Btrfs zstd — Forever Toons DVR, Jellyfin Live TV DVR, & Fast Ripped Media)
+  fileSystems."/mnt/nvme-dvr" =
+    { device = "/dev/disk/by-uuid/1258263f-71fc-403d-960c-d086c9155885";
+      fsType = "btrfs";
+      options = [ "compress=zstd" "noatime" "nofail" ];
+    };
+
+  # Backwards-compatible bind mount for Immich external libraries, Kiwix, and OPDS paths
   fileSystems."/mnt/wdblack" =
-    { device = "/dev/disk/by-uuid/58C1-CFF5";
-      fsType = "exfat";
-      options = [ "nofail" "umask=0000" ];
+    { device = "/mnt/nvme-apps";
+      fsType = "none";
+      options = [ "bind" "nofail" ];
+      depends = [ "/mnt/nvme-apps" ];
     };
 
   swapDevices =
