@@ -46,6 +46,8 @@ TVH_PASS = os.environ.get("TVH_PASS", "")
 JELLYFIN_URL = os.environ.get("JELLYFIN_URL", "http://127.0.0.1:8096")
 JELLYFIN_API_KEY = os.environ.get("JELLYFIN_API_KEY", "")
 TOONS_URL = os.environ.get("TOONS_URL", "http://127.0.0.1:8097")
+FORGEJO_LOCAL_URL = os.environ.get("FORGEJO_LOCAL_URL", "http://127.0.0.1:3002")
+FORGEJO_READ_TOKEN = os.environ.get("FORGEJO_READ_TOKEN", "")
 
 SSH_OPTS = [
     "-o", "BatchMode=yes",
@@ -1407,6 +1409,100 @@ def agy_poller_loop():
         time.sleep(30)
 
 
+# ---------------------------------------------------------------------------
+# Homenet Steward & Forgejo Open PR Tracker (git.home.arpa)
+# ---------------------------------------------------------------------------
+
+STEWARD_LOCK = threading.Lock()
+STEWARD_STATE = {
+    "open_prs": 0,
+    "open_label": "0 pending",
+    "latest_pr": "None open",
+    "repos_summary": "11 active · main locked",
+    "prs": [],
+    "updated": "—",
+}
+
+
+def poll_steward_prs_once():
+    if not FORGEJO_READ_TOKEN:
+        return
+    headers = {"Authorization": f"token {FORGEJO_READ_TOKEN}", "Accept": "application/json"}
+    repos = http_get_json(f"{FORGEJO_LOCAL_URL}/api/v1/user/repos?limit=50", timeout=4.0, headers=headers)
+    if not isinstance(repos, list):
+        return
+    active_cnt = 0
+    archived_cnt = 0
+    open_prs = []
+    all_recent_prs = []
+    for r in repos:
+        rname = str(r.get("name") or "")
+        owner = str(((r.get("owner") or {}).get("login")) or "rjpc")
+        if r.get("archived"):
+            archived_cnt += 1
+            continue
+        if rname != "homenet-steward":
+            active_cnt += 1
+        pulls = http_get_json(
+            f"{FORGEJO_LOCAL_URL}/api/v1/repos/{owner}/{rname}/pulls?state=all&limit=10",
+            timeout=3.0,
+            headers=headers,
+        )
+        if not isinstance(pulls, list):
+            continue
+        for pr in pulls:
+            item = {
+                "repo": rname,
+                "number": pr.get("number"),
+                "title": str(pr.get("title") or ""),
+                "state": str(pr.get("state") or ""),
+                "merged": bool(pr.get("merged")),
+                "author": str(((pr.get("user") or {}).get("login")) or ""),
+                "updated_at": str(pr.get("updated_at") or ""),
+                "url": f"https://git.home.arpa/{owner}/{rname}/pulls/{pr.get('number')}",
+            }
+            all_recent_prs.append(item)
+            if item["state"] == "open":
+                open_prs.append(item)
+
+    open_prs.sort(key=lambda x: x["updated_at"], reverse=True)
+    all_recent_prs.sort(key=lambda x: x["updated_at"], reverse=True)
+
+    if open_prs:
+        top = open_prs[0]
+        short_t = top["title"][:30] + ("…" if len(top["title"]) > 30 else "")
+        latest_lbl = f"{top['repo']} #{top['number']}: {short_t}"
+        open_lbl = f"{len(open_prs)} awaiting review"
+    elif all_recent_prs:
+        top = all_recent_prs[0]
+        tag = "merged" if top["merged"] else top["state"]
+        short_t = top["title"][:24] + ("…" if len(top["title"]) > 24 else "")
+        latest_lbl = f"{top['repo']} #{top['number']} ({tag}): {short_t}"
+        open_lbl = "0 pending"
+    else:
+        latest_lbl = "No PRs yet"
+        open_lbl = "0 pending"
+
+    with STEWARD_LOCK:
+        STEWARD_STATE.update({
+            "open_prs": len(open_prs),
+            "open_label": open_lbl,
+            "latest_pr": latest_lbl,
+            "repos_summary": f"{active_cnt} active · {archived_cnt} archived",
+            "prs": open_prs[:15],
+            "updated": now_str(),
+        })
+
+
+def steward_poller_loop():
+    while True:
+        try:
+            poll_steward_prs_once()
+        except Exception as e:
+            print(f"steward_poller error: {e}", flush=True)
+        time.sleep(30)
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
@@ -1446,6 +1542,10 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/sessions/api", "/api/sessions"):
             with AGY_LOCK:
                 return self._send(200, AGY_STATE)
+
+        if path in ("/steward/api", "/api/steward"):
+            with STEWARD_LOCK:
+                return self._send(200, STEWARD_STATE)
 
         if path == "/api/tvs":
             with STATE_LOCK:
@@ -1489,6 +1589,11 @@ class Handler(BaseHTTPRequestHandler):
             with AGY_LOCK:
                 return self._send(200, AGY_STATE)
 
+        if path in ("/steward/refresh", "/api/steward/refresh"):
+            poll_steward_prs_once()
+            with STEWARD_LOCK:
+                return self._send(200, STEWARD_STATE)
+
         if path == "/api/refresh":
             for did in DEVICES:
                 refresh_device_async(did, delay=0.05)
@@ -1531,6 +1636,7 @@ def main():
     # Kick off immediate initial poll in background
     threading.Thread(target=poller_loop, daemon=True).start()
     threading.Thread(target=agy_poller_loop, daemon=True).start()
+    threading.Thread(target=steward_poller_loop, daemon=True).start()
     srv = ThreadingHTTPServer((LISTEN_HOST, LISTEN_PORT), Handler)
     print(f"tv-control listening on http://{LISTEN_HOST}:{LISTEN_PORT}", flush=True)
     srv.serve_forever()

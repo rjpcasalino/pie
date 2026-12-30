@@ -1294,6 +1294,23 @@
             };
           }
           {
+            "Homenet Steward (Git PRs)" = {
+              icon = "mdi-source-pull-#a78bfa";
+              href = "https://git.home.arpa";
+              description = "Autonomous local 32 GB VRAM dev agent (mini-swe-agent -> Forgejo PRs)";
+              widget = {
+                type = "customapi";
+                url = "http://127.0.0.1:61216/api/steward";
+                refreshInterval = 30000;
+                mappings = [
+                  { field = "open_label"; label = "Review Queue"; }
+                  { field = "latest_pr"; label = "Latest PR"; }
+                  { field = "repos_summary"; label = "Git Fleet"; }
+                ];
+              };
+            };
+          }
+          {
             "Root CA Download" = {
               icon = "letsencrypt.png";
               href = "http://rock.home.arpa/ca.crt";
