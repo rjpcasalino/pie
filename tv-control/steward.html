@@ -1,0 +1,378 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Homenet Steward — Agent Job & Trajectory Auditor</title>
+<style>
+  :root {
+    --bg: #0b1120;
+    --panel: #131c31;
+    --panel2: #1e293b;
+    --border: #2b3a55;
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --cyan: #38bdf8;
+    --purple: #a78bfa;
+    --amber: #fbbf24;
+    --green: #4ade80;
+    --red: #fb7185;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    font-size: 13px;
+  }
+  header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 14px 18px;
+    background: #0f172a;
+    border-bottom: 1px solid var(--border);
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand h1 { margin: 0; font-size: 16px; font-weight: 700; }
+  .brand small { display: block; color: var(--muted); font-size: 11.5px; margin-top: 2px; }
+  .nav-links { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .btn, a.btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--panel2);
+    border: 1px solid var(--border);
+    color: var(--text);
+    text-decoration: none;
+    border-radius: 8px;
+    padding: 6px 11px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .btn:hover, a.btn:hover { border-color: var(--cyan); color: #fff; }
+  .btn.primary, a.btn.primary { background: #172554; border-color: var(--cyan); color: #e0f2fe; }
+  .btn.jenkins, a.btn.jenkins { background: #3b1d2a; border-color: #f43f5e; color: #ffe4e6; }
+  .btn.forgejo, a.btn.forgejo { background: #1e293b; border-color: var(--amber); color: #fef3c7; }
+
+  .layout {
+    display: grid;
+    grid-template-columns: 430px 1fr;
+    gap: 14px;
+    padding: 14px 18px;
+    min-height: calc(100vh - 65px);
+  }
+  @media (max-width: 980px) {
+    .layout { grid-template-columns: 1fr; }
+  }
+  .col {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+  }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 11px;
+    padding: 12px 14px;
+  }
+  .card-title {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--muted);
+    margin-bottom: 9px;
+  }
+  .badge {
+    display: inline-block;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 700;
+  }
+  .b-green { background: rgba(74,222,128,0.16); color: var(--green); border: 1px solid rgba(74,222,128,0.35); }
+  .b-cyan { background: rgba(56,189,248,0.16); color: var(--cyan); border: 1px solid rgba(56,189,248,0.35); }
+  .b-amber { background: rgba(251,191,36,0.16); color: var(--amber); border: 1px solid rgba(251,191,36,0.35); }
+  .b-red { background: rgba(251,113,133,0.16); color: var(--red); border: 1px solid rgba(251,113,133,0.35); }
+  .b-purple { background: rgba(167,139,250,0.16); color: var(--purple); border: 1px solid rgba(167,139,250,0.35); }
+
+  .item-list { display: flex; flex-direction: column; gap: 7px; max-height: 310px; overflow-y: auto; }
+  .row-item {
+    background: rgba(15,23,42,0.7);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 10px;
+    cursor: pointer;
+    transition: border-color 0.12s;
+  }
+  .row-item:hover { border-color: var(--cyan); }
+  .row-item.active { border-color: var(--cyan); background: #172554; }
+  .row-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-weight: 600; }
+  .row-sub { color: var(--muted); font-size: 11.5px; margin-top: 4px; word-break: break-word; }
+
+  .step-box {
+    background: #0d1425;
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 10px 12px;
+    margin-bottom: 9px;
+  }
+  .step-hdr {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 6px;
+    font-size: 12px;
+    font-weight: 700;
+  }
+  .thought {
+    color: #cbd5e1;
+    line-height: 1.45;
+    margin-bottom: 7px;
+    white-space: pre-wrap;
+  }
+  pre.cmd {
+    margin: 0;
+    padding: 8px 10px;
+    background: #060a14;
+    border: 1px solid #1e293b;
+    border-radius: 6px;
+    color: #7dd3fc;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+    overflow-x: auto;
+    white-space: pre-wrap;
+    word-break: break-all;
+  }
+  details.out-det { margin-top: 6px; }
+  details.out-det summary {
+    cursor: pointer;
+    font-size: 11.5px;
+    color: var(--muted);
+    user-select: none;
+  }
+  pre.out {
+    margin: 6px 0 0;
+    padding: 8px 10px;
+    background: #050811;
+    border: 1px solid #1e293b;
+    border-radius: 6px;
+    color: #cbd5e1;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11.5px;
+    max-height: 260px;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+</style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <div style="font-size:22px">🤖</div>
+      <div>
+        <h1>Homenet Steward — Autonomous Agent Job &amp; Trajectory Auditor</h1>
+        <small id="subHdr">mini-swe-agent 3.1 · yang.home.arpa (32 GiB VRAM) + zits Critic</small>
+      </div>
+    </div>
+    <div class="nav-links">
+      <button class="btn primary" onclick="syncNow()">↻ Sync Live from YANG</button>
+      <a class="btn jenkins" href="https://jenkins.home.arpa" target="_blank">⚙ Jenkins Pipelines ↗</a>
+      <a class="btn forgejo" href="https://git.home.arpa/rjpc/homenet-steward/actions" target="_blank">⚡ Forgejo Actions ↗</a>
+      <a class="btn" href="https://git.home.arpa" target="_blank">🔀 Git &amp; PRs ↗</a>
+      <a class="btn" href="https://dash.home.arpa">← Dash</a>
+    </div>
+  </header>
+
+  <div class="layout">
+    <div class="col">
+      <div class="card">
+        <div class="card-title">
+          <span>Saved mini-swe-agent Trajectories (YANG)</span>
+          <span id="trajCnt">0</span>
+        </div>
+        <div class="item-list" id="trajList">Loading trajectories…</div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>Findings, PRs &amp; Critic Gate Memory</span>
+          <span id="findCnt">0</span>
+        </div>
+        <div class="item-list" id="findList">Loading findings…</div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>Patrol Run History &amp; Reviewer Lessons</span>
+          <span id="runCnt">0</span>
+        </div>
+        <div class="item-list" id="runList">Loading runs…</div>
+      </div>
+    </div>
+
+    <div class="col">
+      <div class="card" style="flex:1">
+        <div class="card-title">
+          <span id="inspTitle">Turn-by-Turn Trajectory Inspector</span>
+          <span id="inspMeta">Select any trajectory on the left</span>
+        </div>
+        <div id="inspBody" style="color:var(--muted)">
+          Click any trajectory run on the left to audit every LLM thought, bash tool call, return code, and stdout/stderr inside the credential-stripped worktree.
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script>
+let DATA = null;
+let ACTIVE_TRAJ = "";
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+}
+
+function statusBadge(st) {
+  const map = {
+    merged: ["b-purple", "MERGED"],
+    pr_open: ["b-green", "PR OPEN"],
+    Submitted: ["b-green", "SUBMITTED"],
+    rejected: ["b-amber", "MUTED (CLOSED)"],
+    critic_reject: ["b-red", "CRITIC REJECT"],
+    triage_skip: ["b-amber", "TRIAGE SKIP"],
+    failed: ["b-red", "GATE REJECT"],
+    LimitsExceeded: ["b-amber", "STEP LIMIT"],
+    TimeExceeded: ["b-amber", "TIME LIMIT"],
+    RepeatedFormatError: ["b-red", "FORMAT ERR"],
+  };
+  const [cls, lbl] = map[st] || ["b-cyan", String(st || "INFO").toUpperCase()];
+  return `<span class="badge ${cls}">${esc(lbl)}</span>`;
+}
+
+function renderLists() {
+  if (!DATA) return;
+  document.getElementById("subHdr").textContent =
+    `mini-swe-agent 3.1 · yang.home.arpa (32 GiB VRAM) · Synced ${DATA.updated || "—"}`;
+
+  const trajs = DATA.trajectories || [];
+  document.getElementById("trajCnt").textContent = `${trajs.length} runs`;
+  document.getElementById("trajList").innerHTML = trajs.length ? trajs.map(t => `
+    <div class="row-item ${ACTIVE_TRAJ === t.file ? 'active' : ''}" onclick="loadTraj('${esc(t.file)}')">
+      <div class="row-top">
+        <span>${esc(t.repo)} <small style="color:var(--muted)">(${esc(t.fp)})</small></span>
+        ${statusBadge(t.exit_status)}
+      </div>
+      <div class="row-sub">${esc(t.time)} · ${t.calls} LLM calls · ${esc(t.model)}</div>
+    </div>
+  `).join("") : `<div style="color:var(--muted)">No trajectories recorded yet.</div>`;
+
+  const findings = DATA.findings || [];
+  document.getElementById("findCnt").textContent = `${findings.length} tracked`;
+  document.getElementById("findList").innerHTML = findings.length ? findings.map(f => `
+    <div class="row-item" ${f.pr_url ? `onclick="window.open('${esc(f.pr_url)}','_blank')"` : ""}>
+      <div class="row-top">
+        <span>[${esc(f.repo)}] ${esc(f.title)}</span>
+        ${statusBadge(f.status)}
+      </div>
+      <div class="row-sub">
+        Tier ${esc(f.tier)} · ${esc(f.category)} · attempts=${f.attempts}
+        ${f.pr_number ? ` · <b style="color:var(--cyan)">PR #${f.pr_number} ↗</b>` : ""}
+        ${f.last_error ? `<br/><span style="color:var(--red)">Gate/Critic: ${esc(f.last_error)}</span>` : ""}
+      </div>
+    </div>
+  `).join("") : `<div style="color:var(--muted)">No findings in steward.db yet.</div>`;
+
+  const runs = DATA.runs || [];
+  const lessons = DATA.lessons || [];
+  document.getElementById("runCnt").textContent = `${runs.length} runs · ${lessons.length} lessons`;
+  let rHtml = runs.map(r => `
+    <div class="row-item" style="cursor:default">
+      <div class="row-top">
+        <span>Run #${r.id} · ${esc(r.time)}</span>
+        <span class="badge ${r.prs_opened > 0 ? 'b-green' : 'b-cyan'}">${r.prs_opened} PR(s)</span>
+      </div>
+      <div class="row-sub">${r.repos_scanned} repos scanned · ${r.findings_detected} candidates · ${r.duration_sec}s</div>
+    </div>
+  `).join("");
+  if (lessons.length) {
+    rHtml += lessons.map(l => `
+      <div class="row-item" style="cursor:default;border-color:var(--amber)">
+        <div class="row-top"><span>Lesson (${esc(l.repo)} PR #${l.pr_number})</span><span class="badge b-amber">LESSON</span></div>
+        <div class="row-sub">${esc(l.note)}</div>
+      </div>
+    `).join("");
+  }
+  document.getElementById("runList").innerHTML = rHtml || `<div style="color:var(--muted)">No patrol runs logged yet.</div>`;
+}
+
+async function loadTraj(fname) {
+  ACTIVE_TRAJ = fname;
+  renderLists();
+  document.getElementById("inspTitle").textContent = `Loading ${fname}…`;
+  document.getElementById("inspBody").innerHTML = `<div style="color:var(--muted)">Fetching trajectory from YANG…</div>`;
+  try {
+    const r = await fetch(`trajectory?file=${encodeURIComponent(fname)}`);
+    const d = await r.json();
+    if (!r.ok || d.error) {
+      document.getElementById("inspBody").innerHTML = `<div style="color:var(--red)">${esc(d.error || "Failed loading trajectory")}</div>`;
+      return;
+    }
+    document.getElementById("inspTitle").textContent = `${d.file}`;
+    document.getElementById("inspMeta").innerHTML = `${esc(d.model)} · ${d.calls} calls · ${statusBadge(d.exit_status)}`;
+
+    let html = "";
+    if (d.task) {
+      html += `<details class="out-det" style="margin-bottom:12px"><summary><b>📋 View Initial Task Prompt &amp; Pre-Loaded Context</b></summary><pre class="out">${esc(d.task)}</pre></details>`;
+    }
+    for (const st of (d.steps || [])) {
+      const rcBadge = st.returncode === null || st.returncode === undefined
+        ? ""
+        : `<span class="badge ${st.returncode === 0 ? 'b-green' : 'b-red'}">exit ${st.returncode}</span>`;
+      html += `
+        <div class="step-box">
+          <div class="step-hdr">
+            <span style="color:var(--cyan)">Turn #${st.turn}</span>
+            ${rcBadge}
+          </div>
+          ${st.thought ? `<div class="thought">${esc(st.thought)}</div>` : ""}
+          ${st.command ? `<pre class="cmd">$ ${esc(st.command)}</pre>` : ""}
+          ${st.output ? `<details class="out-det" ${st.returncode !== 0 ? "open" : ""}><summary>Command Output (${st.output.length} chars)</summary><pre class="out">${esc(st.output)}</pre></details>` : ""}
+        </div>`;
+    }
+    document.getElementById("inspBody").innerHTML = html || `<div style="color:var(--muted)">No executable turns in this trajectory.</div>`;
+  } catch (e) {
+    document.getElementById("inspBody").innerHTML = `<div style="color:var(--red)">Error: ${esc(e.message)}</div>`;
+  }
+}
+
+async function fetchAudit(force = false) {
+  try {
+    const r = await fetch(force ? "sync" : "audit", { method: force ? "POST" : "GET" });
+    DATA = await r.json();
+    renderLists();
+    if (!ACTIVE_TRAJ && (DATA.trajectories || []).length) {
+      loadTraj(DATA.trajectories[0].file);
+    }
+  } catch (e) {}
+}
+
+function syncNow() {
+  document.getElementById("subHdr").textContent = "Syncing live from yang.home.arpa WSL2…";
+  fetchAudit(true);
+}
+
+fetchAudit(false);
+</script>
+</body>
+</html>

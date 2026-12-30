@@ -1422,6 +1422,154 @@ STEWARD_STATE = {
     "prs": [],
     "updated": "—",
 }
+STEWARD_AUDIT_CACHE = {
+    "runs": [],
+    "findings": [],
+    "lessons": [],
+    "trajectories": [],
+    "updated": "—",
+}
+YANG_SSH_TARGET = os.environ.get("YANG_SSH_TARGET", "rjpc@192.168.12.69")
+
+STEWARD_AUDIT_SCRIPT = r"""
+import glob, json, os, sqlite3, time
+base = os.path.expanduser("~/.local/share/homenet-steward")
+dbp = os.path.join(base, "steward.db")
+out = {"runs": [], "findings": [], "lessons": [], "trajectories": []}
+if os.path.isfile(dbp):
+    c = sqlite3.connect(dbp)
+    c.row_factory = sqlite3.Row
+    for r in c.execute("SELECT id, started_ts, finished_ts, repos_scanned, findings_detected, prs_opened FROM runs ORDER BY id DESC LIMIT 20"):
+        out["runs"].append({
+            "id": r["id"],
+            "time": time.strftime("%m/%d %H:%M", time.localtime(r["started_ts"])),
+            "duration_sec": round(max(0.0, float(r["finished_ts"] - r["started_ts"])), 1),
+            "repos_scanned": r["repos_scanned"],
+            "findings_detected": r["findings_detected"],
+            "prs_opened": r["prs_opened"],
+        })
+    for f in c.execute("SELECT fingerprint, repo, tier, category, title, status, pr_number, pr_url, attempts, last_error, updated_ts FROM findings ORDER BY updated_ts DESC LIMIT 40"):
+        out["findings"].append(dict(f))
+    for l in c.execute("SELECT repo, pr_number, note, created_ts FROM lessons ORDER BY id DESC LIMIT 20"):
+        out["lessons"].append(dict(l))
+    c.close()
+
+tdir = os.path.join(base, "trajectories")
+if os.path.isdir(tdir):
+    files = sorted(glob.glob(os.path.join(tdir, "*.traj.json")), key=os.path.getmtime, reverse=True)[:25]
+    for fp in files:
+        fn = os.path.basename(fp)
+        mtime = os.path.getmtime(fp)
+        parts = fn[:-10].rsplit("-", 2)
+        repo = parts[0] if len(parts) == 3 else fn.split("-")[0]
+        fprint = parts[1][:8] if len(parts) == 3 else ""
+        try:
+            d = json.load(open(fp))
+            info = d.get("info") or {}
+            mstats = info.get("model_stats") or {}
+            mname = (((info.get("config") or {}).get("model") or {}).get("model_name") or "").replace("ollama_chat/", "")
+            ex = info.get("exit_status") or ""
+            if not ex and d.get("messages"):
+                ex = ((d["messages"][-1].get("extra") or {}).get("exit_status")) or d["messages"][-1].get("content") or ""
+            out["trajectories"].append({
+                "file": fn,
+                "repo": repo,
+                "fp": fprint,
+                "time": time.strftime("%m/%d %H:%M:%S", time.localtime(mtime)),
+                "calls": mstats.get("api_calls", 0),
+                "model": mname,
+                "exit_status": str(ex)[:28],
+            })
+        except Exception:
+            pass
+print(json.dumps(out))
+"""
+
+
+def poll_steward_audit_once():
+    try:
+        res = subprocess.run(
+            ["ssh", *SSH_OPTS, YANG_SSH_TARGET, "wsl -d Ubuntu-24.04 python3 -"],
+            input=STEWARD_AUDIT_SCRIPT.encode("utf-8"),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=10.0,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            parsed = json.loads(res.stdout.decode("utf-8", "replace"))
+            parsed["updated"] = now_str()
+            with STEWARD_LOCK:
+                STEWARD_AUDIT_CACHE.update(parsed)
+    except Exception as e:
+        print(f"steward_audit error: {e}", flush=True)
+
+
+def fetch_steward_trajectory(fname):
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+\.traj\.json", fname or ""):
+        return {"error": "Invalid trajectory filename"}
+    script = f"""
+import json, os
+p = os.path.expanduser("~/.local/share/homenet-steward/trajectories/{fname}")
+if not os.path.isfile(p):
+    print(json.dumps({{"error": "Trajectory not found"}}))
+else:
+    d = json.load(open(p))
+    info = d.get("info") or {{}}
+    msgs = d.get("messages") or []
+    task = str(msgs[1].get("content") or "") if len(msgs) > 1 else ""
+    steps = []
+    turn = 0
+    i = 2
+    while i < len(msgs):
+        m = msgs[i]
+        role = m.get("role")
+        if role == "assistant":
+            turn += 1
+            tcs = m.get("tool_calls") or []
+            cmd = ""
+            if tcs:
+                try:
+                    cmd = json.loads((tcs[0].get("function") or {{}}).get("arguments") or "{{}}").get("command", "")
+                except Exception:
+                    cmd = str(tcs)
+            rc = None
+            out_txt = ""
+            if i + 1 < len(msgs) and msgs[i + 1].get("role") == "tool":
+                i += 1
+                raw_obs = str(msgs[i].get("content") or "")
+                try:
+                    obs = json.loads(raw_obs)
+                    rc = obs.get("returncode")
+                    out_txt = obs.get("output") or (obs.get("output_head", "") + "\\n...\\n" + obs.get("output_tail", ""))
+                except Exception:
+                    out_txt = raw_obs
+            steps.append({{"turn": turn, "thought": str(m.get("content") or ""), "command": cmd, "returncode": rc, "output": out_txt}})
+        elif role == "user" and (m.get("extra") or {{}}).get("interrupt_type"):
+            turn += 1
+            ex = m.get("extra") or {{}}
+            steps.append({{"turn": turn, "thought": str(ex.get("model_response") or ""), "command": "[Format / Tool Call Error]", "returncode": 1, "output": str(m.get("content") or "")}})
+        i += 1
+    ex_st = info.get("exit_status") or (((msgs[-1].get("extra") or {{}}).get("exit_status")) if msgs else "")
+    mname = (((info.get("config") or {{}}).get("model") or {{}}).get("model_name") or "").replace("ollama_chat/", "")
+    print(json.dumps({{
+        "file": "{fname}",
+        "model": mname,
+        "calls": (info.get("model_stats") or {{}}).get("api_calls", turn),
+        "exit_status": ex_st,
+        "task": task[:6000],
+        "steps": steps,
+    }}))
+"""
+    res = subprocess.run(
+        ["ssh", *SSH_OPTS, YANG_SSH_TARGET, "wsl -d Ubuntu-24.04 python3 -"],
+        input=script.encode("utf-8"),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=10.0,
+    )
+    if res.returncode != 0 or not res.stdout.strip():
+        return {"error": res.stderr.decode("utf-8", "replace")[:300] or "SSH fetch failed"}
+    return json.loads(res.stdout.decode("utf-8", "replace"))
 
 
 def poll_steward_prs_once():
@@ -1495,9 +1643,13 @@ def poll_steward_prs_once():
 
 
 def steward_poller_loop():
+    ticks = 0
     while True:
         try:
             poll_steward_prs_once()
+            if ticks % 2 == 0:
+                poll_steward_audit_once()
+            ticks += 1
         except Exception as e:
             print(f"steward_poller error: {e}", flush=True)
         time.sleep(30)
@@ -1543,9 +1695,26 @@ class Handler(BaseHTTPRequestHandler):
             with AGY_LOCK:
                 return self._send(200, AGY_STATE)
 
+        if path in ("/steward", "/steward/", "/steward/index.html"):
+            html_file = STATIC_DIR / "steward.html"
+            return self._send(200, html_file.read_bytes(), "text/html; charset=utf-8")
+
         if path in ("/steward/api", "/api/steward"):
             with STEWARD_LOCK:
                 return self._send(200, STEWARD_STATE)
+
+        if path in ("/steward/audit", "/api/steward/audit"):
+            with STEWARD_LOCK:
+                has_data = STEWARD_AUDIT_CACHE["updated"] != "—"
+            if not has_data:
+                poll_steward_audit_once()
+            with STEWARD_LOCK:
+                return self._send(200, STEWARD_AUDIT_CACHE)
+
+        if path in ("/steward/trajectory", "/api/steward/trajectory"):
+            qs = urllib.parse.parse_qs(parsed.query)
+            fname = (qs.get("file") or [""])[0]
+            return self._send(200, fetch_steward_trajectory(fname))
 
         if path == "/api/tvs":
             with STATE_LOCK:
@@ -1593,6 +1762,12 @@ class Handler(BaseHTTPRequestHandler):
             poll_steward_prs_once()
             with STEWARD_LOCK:
                 return self._send(200, STEWARD_STATE)
+
+        if path in ("/steward/sync", "/api/steward/sync"):
+            poll_steward_prs_once()
+            poll_steward_audit_once()
+            with STEWARD_LOCK:
+                return self._send(200, STEWARD_AUDIT_CACHE)
 
         if path == "/api/refresh":
             for did in DEVICES:

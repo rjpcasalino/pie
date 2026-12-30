@@ -949,9 +949,20 @@
         handle /sessions* {
           reverse_proxy 127.0.0.1:61216
         }
+        handle /steward {
+          redir /steward/ 308
+        }
+        handle /steward/* {
+          reverse_proxy 127.0.0.1:61216
+        }
         handle {
           reverse_proxy 127.0.0.1:8082
         }
+      }
+
+      jenkins.home.arpa, ci.home.arpa {
+        tls /etc/ssl/ca/wildcard.fullchain.crt /etc/ssl/ca/wildcard.key
+        reverse_proxy 127.0.0.1:8092
       }
 
       status.home.arpa {
@@ -1010,7 +1021,76 @@
         ENABLE_PUSH_CREATE_ORG = true;
         DEFAULT_PUSH_CREATE_PRIVATE = true;
       };
+      actions = {
+        ENABLED = true;
+        DEFAULT_ACTIONS_URL = "https://data.forgejo.org";
+      };
     };
+  };
+
+  ## JENKINS — AGENT PIPELINES & JOB AUDITOR (https://jenkins.home.arpa, controller on NVMe + yang-gpu agent)
+  services.jenkins = {
+    enable = true;
+    home = "/mnt/nvme-apps/jenkins";
+    listenAddress = "127.0.0.1";
+    port = 8092;
+    withCLI = true;
+    packages = with pkgs; [ git openssh curl jq python3 bash coreutils ];
+    extraJavaOptions = [
+      "-Xms256m"
+      "-Xmx1024m"
+      "-Djava.awt.headless=true"
+      "-Djenkins.install.runSetupWizard=false"
+      "-Dhudson.model.DirectoryBrowserSupport.CSP="
+    ];
+  };
+  systemd.services.jenkins = {
+    after = [ "mnt-nvme\\x2dapps.mount" ];
+    wants = [ "mnt-nvme\\x2dapps.mount" ];
+    serviceConfig.ExecStartPre = let
+      initGroovy = pkgs.writeText "01-homenet-security.groovy" ''
+        import jenkins.model.*
+        import hudson.security.*
+
+        def instance = Jenkins.get()
+        def passFile = new File("/var/lib/jenkins-secrets/admin-pass")
+        if (passFile.exists()) {
+          def pass = passFile.text.trim()
+          def hudsonRealm = instance.getSecurityRealm()
+          if (!(hudsonRealm instanceof HudsonPrivateSecurityRealm)) {
+            hudsonRealm = new HudsonPrivateSecurityRealm(false)
+            instance.setSecurityRealm(hudsonRealm)
+          }
+          if (hudsonRealm.getUser("rjpc") == null) {
+            hudsonRealm.createAccount("rjpc", pass)
+          }
+          def strategy = new FullControlOnceLoggedInAuthorizationStrategy()
+          strategy.setAllowAnonymousRead(false)
+          instance.setAuthorizationStrategy(strategy)
+        }
+        def jlc = JenkinsLocationConfiguration.get()
+        if (jlc != null) {
+          jlc.setUrl("https://jenkins.home.arpa/")
+          jlc.setAdminAddress("rjpc@home.arpa")
+          jlc.save()
+        }
+        instance.save()
+      '';
+    in [
+      "+${pkgs.writeShellScript "jenkins-bootstrap-init" ''
+        set -euo pipefail
+        mkdir -p /var/lib/jenkins-secrets /mnt/nvme-apps/jenkins/init.groovy.d
+        if [ ! -s /var/lib/jenkins-secrets/admin-pass ]; then
+          ${pkgs.openssl}/bin/openssl rand -base64 18 | tr -d '/+=\n' | head -c 20 > /var/lib/jenkins-secrets/admin-pass
+          printf '\n' >> /var/lib/jenkins-secrets/admin-pass
+        fi
+        chown -R jenkins:jenkins /var/lib/jenkins-secrets /mnt/nvme-apps/jenkins
+        chmod 0700 /var/lib/jenkins-secrets
+        chmod 0600 /var/lib/jenkins-secrets/admin-pass
+        cp -f ${initGroovy} /mnt/nvme-apps/jenkins/init.groovy.d/01-homenet-security.groovy
+        chown jenkins:jenkins /mnt/nvme-apps/jenkins/init.groovy.d/01-homenet-security.groovy
+      ''}"
+    ];
   };
 
   ## HOMEPAGE — HOMENET SINGLE-PANE DASHBOARD (https://home.home.arpa)
@@ -1296,8 +1376,8 @@
           {
             "Homenet Steward (Git PRs)" = {
               icon = "mdi-source-pull-#a78bfa";
-              href = "https://git.home.arpa";
-              description = "Autonomous local 32 GB VRAM dev agent (mini-swe-agent -> Forgejo PRs)";
+              href = "https://dash.home.arpa/steward/";
+              description = "Agent Job & Trajectory Auditor (click for turns, Jenkins & Actions)";
               widget = {
                 type = "customapi";
                 url = "http://127.0.0.1:61216/api/steward";
@@ -1336,10 +1416,17 @@
             };
           }
           {
-            "Forgejo Git" = {
+            "Forgejo Git & Actions" = {
               icon = "forgejo.png";
               href = "https://git.home.arpa";
-              description = "Private Homenet Git Forge (replaces rock-gitweb)";
+              description = "Private Homenet Git Forge & Actions CI";
+            };
+          }
+          {
+            "Jenkins CI (Pipelines)" = {
+              icon = "jenkins.png";
+              href = "https://jenkins.home.arpa";
+              description = "Homenet Steward Job Pipelines, Params & Build History";
             };
           }
           {
@@ -2009,6 +2096,8 @@
           ''"ssh.home.arpa. IN A 192.168.12.122"''
           ''"status.home.arpa. IN A 192.168.12.122"''
           ''"git.home.arpa. IN A 192.168.12.122"''
+          ''"jenkins.home.arpa. IN A 192.168.12.122"''
+          ''"ci.home.arpa. IN A 192.168.12.122"''
           ''"sql.home.arpa. IN A 192.168.12.122"''
           ''"kiwix.home.arpa. IN A 192.168.12.122"''
           ''"photos.home.arpa. IN A 192.168.12.122"''
@@ -2052,6 +2141,8 @@
           ''"fm.home.arpa. IN AAAA 2001:470:b:68e::122"''
           ''"vault.home.arpa. IN AAAA 2001:470:b:68e::122"''
           ''"git.home.arpa. IN AAAA 2001:470:b:68e::122"''
+          ''"jenkins.home.arpa. IN AAAA 2001:470:b:68e::122"''
+          ''"ci.home.arpa. IN AAAA 2001:470:b:68e::122"''
           ''"sql.home.arpa. IN AAAA 2001:470:b:68e::122"''
           ''"nintendo.home.arpa. IN AAAA 2001:470:b:68e::92"''
           ''"porthole.home.arpa. IN A 192.168.12.138"''
