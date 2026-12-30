@@ -137,4 +137,20 @@
       }
     ];
   };
+
+  # RFC 10076 + RFC 6724 address selection policy:
+  # - Loopback & local LAN IPv6 (known-local ULA + LAN GUA) stay IPv6-preferred
+  # - Fast native IPv4 preferred over HE 6in4 WAN IPv6 tunnel
+  # - Legacy 6to4 & Teredo demoted per RFC 10076
+  # - Full IPv6 remains 100% active for LAN, IPv6-only sites, and explicit -6
+  environment.etc."gai.conf".text = ''
+    precedence ::1/128              120
+    precedence fdc4:4ce2:f2f0::/48  115
+    precedence 2001:470:b:68e::/64  110
+    precedence ::ffff:0:0/96        100
+    precedence ::/0                  40
+    precedence 2002::/16              5
+    precedence 2001::/32              5
+    precedence fc00::/7               3
+  '';
 }

@@ -356,6 +356,24 @@ EOF
     hyprctl setcursor "$blank" 24 || true
   '';
 
+  # X13s EC Mute LED Guard:
+  # The ThinkPad X13s EC toggles the F1 speaker-mute LED autonomously in firmware
+  # (no platform::mute sysfs LED exists). Keep all PipeWire sinks in lockstep on
+  # every F1 keypress so switching between Speakers / Headphones / Bluetooth never
+  # leaves the hardware LED inverted.
+  x13sMuteToggle = pkgs.writeShellScriptBin "x13s-mute-toggle" ''
+    export PATH="${lib.makeBinPath (with pkgs; [ wireplumber pulseaudio gnugrep gawk ])}:$PATH"
+    if wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null | grep -q '\[MUTED\]'; then
+      target=0
+    else
+      target=1
+    fi
+    wpctl set-mute @DEFAULT_AUDIO_SINK@ "$target" || true
+    for sink in $(pactl list short sinks 2>/dev/null | awk '{print $1}'); do
+      pactl set-sink-mute "$sink" "$target" || true
+    done
+  '';
+
   defaultWaybarConfigJson = ''
     {
       "layer": "top",
@@ -422,7 +440,6 @@ EOF
         "restart-interval": 5,
         "max-length": 60,
         "on-click": "${panelScript}/bin/wm-panel --section vol",
-        "on-click-middle": "${pkgs.wireplumber}/bin/wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle",
         "on-scroll-up": "${pkgs.wireplumber}/bin/wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%+",
         "on-scroll-down": "${pkgs.wireplumber}/bin/wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-"
       },
@@ -625,23 +642,61 @@ in
     "qcom"
   ];
 
+  # Workaround for upstream linux-firmware 20261224 WCN6855 regression:
+  # amss.bin 3.6510.45 breaks MHI power-up (`ath11k_pci: failed to power up mhi: -110`),
+  # causing wlP6p1s0 to disappear on ThinkPad X13s (WCN6855 hw2.1).
+  # Pin WCN6855 hw2.0 amss.bin (3.6510.41) + board-2.bin from linux-firmware 20261124
+  # at higher priority until upstream linux-firmware fixes the regression.
+  hardware.firmware = [
+    (lib.hiPrio (pkgs.runCommand "wcn6855-firmware-20261124" {
+      amss = pkgs.fetchurl {
+        url = "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/ath11k/WCN6855/hw2.0/amss.bin?h=20261124";
+        sha256 = "e12b23ddc4b8d2d2a10a651a5d6fdcd00f60fcae884d2cf5dad17627211fcdfd";
+      };
+      board2 = pkgs.fetchurl {
+        url = "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/ath11k/WCN6855/hw2.0/board-2.bin?h=20261124";
+        sha256 = "3a92de58509ee13d417241a6b17be446fa3b0fa938c4cbd8492b1be25ae0f4a7";
+      };
+    } ''
+      mkdir -p $out/lib/firmware/ath11k/WCN6855/hw2.0 $out/lib/firmware/ath11k/WCN6855/hw2.1
+      cp "$amss"   $out/lib/firmware/ath11k/WCN6855/hw2.0/amss.bin
+      cp "$board2" $out/lib/firmware/ath11k/WCN6855/hw2.0/board-2.bin
+      ln -s ../hw2.0/amss.bin    $out/lib/firmware/ath11k/WCN6855/hw2.1/amss.bin
+      ln -s ../hw2.0/board-2.bin $out/lib/firmware/ath11k/WCN6855/hw2.1/board-2.bin
+    ''))
+  ];
+
   # 4. (Wi-Fi MAC udev rule, camera dma_heap rules and bluetooth-x13s-mac
   # service now come from the nixos-hardware module.)
 
   # 5. Networking, PKI & Host Identity
   networking.hostName = "arty";
   networking.networkmanager.enable = true;
-  networking.nameservers = [ "192.168.12.80" "1.1.1.3" ];
+  networking.nameservers = [ "192.168.12.80" "192.168.12.122" "1.1.1.3" ];
   networking.extraHosts = ''
     192.168.12.80 rock.home.arpa rock
     192.168.12.58 zits.home.arpa zits
     192.168.12.69 yang.home.arpa yang
-    192.168.12.122 bufflehead.home.arpa bufflehead photos.home.arpa immich.home.arpa vault.home.arpa kiwix.home.arpa
+    192.168.12.103 bt.home.arpa bt
+    192.168.12.138 porthole.home.arpa porthole
+    192.168.12.122 bufflehead.home.arpa bufflehead home.home.arpa dash.home.arpa photos.home.arpa immich.home.arpa gallery.home.arpa vault.home.arpa kiwix.home.arpa tv.home.arpa watch.home.arpa jellyfin.home.arpa status.home.arpa git.home.arpa sql.home.arpa ssh.home.arpa ha.home.arpa
   '';
   networking.firewall.allowedUDPPortRanges = [
     # Mosh roaming UDP ports
     { from = 60000; to = 61000; }
   ];
+
+  # RFC 10076 + RFC 6724 address selection policy (LAN stays IPv6-first, WAN prefers fast IPv4 over 6in4)
+  environment.etc."gai.conf".text = ''
+    precedence ::1/128              120
+    precedence fdc4:4ce2:f2f0::/48  115
+    precedence 2001:470:b:68e::/64  110
+    precedence ::ffff:0:0/96        100
+    precedence ::/0                  40
+    precedence 2002::/16              5
+    precedence 2001::/32              5
+    precedence fc00::/7               3
+  '';
 
   # Trust Rock Home Lab Root CA for green padlocks across *.home.arpa
   security.pki.certificateFiles = [ ./certs/rock-ca.crt ];
@@ -907,7 +962,7 @@ in
 
     # Audio, Brightness & Screenshots
     bindsym $mod+Control+v exec ${panelScript}/bin/wm-panel --section vol
-    bindsym --locked XF86AudioMute exec wpctl set-mute \@DEFAULT_AUDIO_SINK@ toggle
+    bindsym --locked XF86AudioMute exec ${x13sMuteToggle}/bin/x13s-mute-toggle
     bindsym --locked XF86AudioLowerVolume exec wpctl set-volume \@DEFAULT_AUDIO_SINK@ 5%-
     bindsym --locked XF86AudioRaiseVolume exec wpctl set-volume \@DEFAULT_AUDIO_SINK@ 5%+
     bindsym --locked XF86AudioPlay exec ${pkgs.playerctl}/bin/playerctl play-pause
@@ -985,7 +1040,11 @@ in
     };
   };
 
-  systemd.user.services.hypridle.wantedBy = [ "hyprland-session.target" ];
+  systemd.user.services.hypridle = {
+    wantedBy = [ "hyprland-session.target" ];
+    restartIfChanged = false;
+    serviceConfig.KillMode = "process";
+  };
 
   systemd.user.services.wallpaper-changer = {
     description = "awww wallpaper rotation daemon for Hyprland";
@@ -1113,6 +1172,9 @@ EOF
         },
         misc = {
             bell_sound = "none",
+            allow_session_lock_restore = true,
+            key_press_enables_dpms = true,
+            mouse_move_enables_dpms = true,
         },
     })
 
@@ -1199,7 +1261,7 @@ EOF
     hl.bind(mainMod .. " + V",         hl.dsp.exec_cmd("${panelScript}/bin/wm-panel --section vol"))
     hl.bind("XF86AudioRaiseVolume",   hl.dsp.exec_cmd("wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%+"), { locked = true, repeating = true })
     hl.bind("XF86AudioLowerVolume",   hl.dsp.exec_cmd("wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-"), { locked = true, repeating = true })
-    hl.bind("XF86AudioMute",          hl.dsp.exec_cmd("wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"), { locked = true })
+    hl.bind("XF86AudioMute",          hl.dsp.exec_cmd("${x13sMuteToggle}/bin/x13s-mute-toggle"), { locked = true })
     hl.bind("XF86AudioPlay",          hl.dsp.exec_cmd("playerctl play-pause"))
     hl.bind("XF86AudioNext",          hl.dsp.exec_cmd("playerctl next"))
     hl.bind("XF86AudioPrev",          hl.dsp.exec_cmd("playerctl previous"))
@@ -1233,14 +1295,13 @@ EOF
         hl.exec_cmd("systemctl --user import-environment WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE XDG_CURRENT_DESKTOP")
         hl.exec_cmd("systemctl --user start hyprland-session.target")
         hl.exec_cmd("gammastep -l 47.60:-122.33 -t 6500:3500")
-        hl.exec_cmd("systemd-cat -t wallpaper-changer ${wallpaperChanger}/bin/wallpaper-changer")
         hl.exec_cmd("${pushCursor}")
     end)
   '';
 
   environment.etc."xdg/hypr/hypridle.conf".text = ''
     general {
-        lock_cmd = pidof hyprlock || hyprlock
+        lock_cmd = pidof hyprlock || systemd-run --user --scope --quiet hyprlock
         before_sleep_cmd = loginctl lock-session
         after_sleep_cmd = hyprctl dispatch 'hl.dsp.dpms({ action = "on" })'
     }
@@ -1385,6 +1446,34 @@ EOF
     wireplumber.enable = true;
   };
 
+  # Ensure cold boots always start unmuted across all sinks to match the X13s EC's
+  # power-on F1 mute LED state (OFF). Guarded by a tmpfs stamp so it runs strictly
+  # once per boot and never overrides manual mutes across WM restarts.
+  systemd.user.services.x13s-mute-boot-sync = {
+    description = "Sync PipeWire mute state to ThinkPad X13s EC LED on cold boot";
+    after = [ "wireplumber.service" "pipewire-pulse.service" ];
+    wants = [ "wireplumber.service" ];
+    wantedBy = [ "default.target" ];
+    unitConfig.ConditionPathExists = "!/run/user/%U/x13s-mute-boot-synced";
+    serviceConfig = {
+      Type = "oneshot";
+      ExecStart = pkgs.writeShellScript "x13s-mute-boot-sync" ''
+        export PATH="${lib.makeBinPath (with pkgs; [ coreutils wireplumber pulseaudio gawk ])}:$PATH"
+        for _ in $(seq 1 20); do
+          if wpctl get-volume @DEFAULT_AUDIO_SINK@ >/dev/null 2>&1; then
+            break
+          fi
+          sleep 0.5
+        done
+        wpctl set-mute @DEFAULT_AUDIO_SINK@ 0 || true
+        for sink in $(pactl list short sinks 2>/dev/null | awk '{print $1}'); do
+          pactl set-sink-mute "$sink" 0 || true
+        done
+        touch "/run/user/$(id -u)/x13s-mute-boot-synced"
+      '';
+    };
+  };
+
   # 10. User Account & Access
   environment.pathsToLink = [ "/share/zsh" ];
 
@@ -1430,6 +1519,7 @@ EOF
     networkmanager
     bluez
     pulseaudio
+    x13sMuteToggle
     fprintd
     i2c-tools
     libgpiod
