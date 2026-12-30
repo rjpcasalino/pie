@@ -1543,11 +1543,16 @@ EOF
     zathura
     typst
     w3m
+    lynx
     newsboat
     antigravity-cli
 
     # Media & Web (Wayland + Adreno 660 HW Accel)
     firefox
+    librewolf
+    chromium
+    brave
+    qutebrowser
     mpv
     cliamp
     feh
