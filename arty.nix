@@ -1364,7 +1364,7 @@ EOF
     background {
         monitor =
         path = /home/rjpc/Pictures/therealdeathofsuper.jpg
-        color = 0x${colors.bg}ff
+        color = rgb(18181b)
         blur_passes = 2
         blur_size = 4
     }
@@ -1375,16 +1375,16 @@ EOF
         outline_thickness = 2
         dots_size = 0.22
         dots_spacing = 0.3
-        outer_color = 0x${colors.fg}ff
-        inner_color = 0x${colors.bg}ff
-        font_color = 0x${colors.fg}ff
-        fade_on_empty = true
-        placeholder_text = <i>Password or Fingerprint</i>
+        outer_color = rgb(d4d4d8)
+        inner_color = rgba(18181be6)
+        font_color = rgb(f4f4f5)
+        fade_on_empty = false
+        placeholder_text = <span foreground="##a1a1aa"><i>Password or Fingerprint</i></span>
         hide_input = false
-        check_color = 0x${colors.green}ff
-        fail_color = 0x${colors.red}ff
+        check_color = rgb(3b82f6)
+        fail_color = rgb(ef4444)
         fail_text = <i>$FAIL ($ATTEMPTS)</i>
-        capslock_color = 0x${colors.yellow}ff
+        capslock_color = rgb(f59e0b)
         rounding = 8
         position = 0, -120
         halign = center
@@ -1394,9 +1394,12 @@ EOF
     label {
         monitor =
         text = $TIME
-        color = 0x${colors.fg}ff
+        color = rgb(f4f4f5)
         font_size = 76
         font_family = Noto Sans
+        shadow_passes = 2
+        shadow_size = 4
+        shadow_color = rgb(000000)
         position = 0, 200
         halign = center
         valign = center
@@ -1405,9 +1408,12 @@ EOF
     label {
         monitor =
         text = $FPRINTPROMPT
-        color = 0x${colors.cyan}ff
+        color = rgb(d4d4d8)
         font_size = 14
         font_family = Noto Sans
+        shadow_passes = 1
+        shadow_size = 3
+        shadow_color = rgb(000000)
         position = 0, -180
         halign = center
         valign = center
