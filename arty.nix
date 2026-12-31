@@ -983,6 +983,7 @@ in
     # Audio, Brightness & Screenshots
     bindsym $mod+Control+v exec ${panelScript}/bin/wm-panel --section vol
     bindsym --locked XF86AudioMute exec ${x13sMuteToggle}/bin/x13s-mute-toggle
+    bindsym $mod+Shift+m exec ${x13sMuteToggle}/bin/x13s-mute-toggle
     bindsym --locked XF86AudioLowerVolume exec wpctl set-volume \@DEFAULT_AUDIO_SINK@ 5%-
     bindsym --locked XF86AudioRaiseVolume exec wpctl set-volume \@DEFAULT_AUDIO_SINK@ 5%+
     bindsym --locked XF86AudioPlay exec ${pkgs.playerctl}/bin/playerctl play-pause
@@ -1285,6 +1286,7 @@ EOF
     hl.bind("XF86AudioRaiseVolume",   hl.dsp.exec_cmd("wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%+"), { locked = true, repeating = true })
     hl.bind("XF86AudioLowerVolume",   hl.dsp.exec_cmd("wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-"), { locked = true, repeating = true })
     hl.bind("XF86AudioMute",          hl.dsp.exec_cmd("${x13sMuteToggle}/bin/x13s-mute-toggle"), { locked = true })
+    hl.bind(mainMod .. " + SHIFT + M", hl.dsp.exec_cmd("${x13sMuteToggle}/bin/x13s-mute-toggle"))
     hl.bind("XF86AudioPlay",          hl.dsp.exec_cmd("playerctl play-pause"))
     hl.bind("XF86AudioNext",          hl.dsp.exec_cmd("playerctl next"))
     hl.bind("XF86AudioPrev",          hl.dsp.exec_cmd("playerctl previous"))
@@ -1499,6 +1501,30 @@ EOF
           pactl set-sink-mute "$sink" 0 || true
         done
         touch "/run/user/$(id -u)/x13s-mute-boot-synced"
+      '';
+    };
+  };
+
+  # Also unmute all PipeWire sinks on resume from s2idle/hibernate because the
+  # ThinkPad X13s EC resets the autonomous F1 mute LED to OFF on wake.
+  systemd.services.x13s-mute-resume-sync = {
+    description = "Sync PipeWire mute state to ThinkPad X13s EC LED on resume";
+    after = [ "suspend.target" "hibernate.target" "hybrid-sleep.target" "suspend-then-hibernate.target" ];
+    wantedBy = [ "suspend.target" "hibernate.target" "hybrid-sleep.target" "suspend-then-hibernate.target" ];
+    serviceConfig = {
+      Type = "oneshot";
+      User = "rjpc";
+      Environment = [
+        "XDG_RUNTIME_DIR=/run/user/1000"
+        "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus"
+      ];
+      ExecStart = pkgs.writeShellScript "x13s-mute-resume-sync" ''
+        export PATH="${lib.makeBinPath (with pkgs; [ coreutils wireplumber pulseaudio gawk ])}:$PATH"
+        sleep 1
+        wpctl set-mute @DEFAULT_AUDIO_SINK@ 0 || true
+        for sink in $(pactl list short sinks 2>/dev/null | awk '{print $1}'); do
+          pactl set-sink-mute "$sink" 0 || true
+        done
       '';
     };
   };
