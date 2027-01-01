@@ -1067,6 +1067,41 @@ in
     serviceConfig.KillMode = "process";
   };
 
+  systemd.user.services.touch-gestures = let
+    wsNext = pkgs.writeShellScript "x13s-ws-next" ''
+      exec ${pkgs.hyprland}/bin/hyprctl dispatch 'hl.dsp.focus({ workspace = "r+1" })'
+    '';
+    wsPrev = pkgs.writeShellScript "x13s-ws-prev" ''
+      exec ${pkgs.hyprland}/bin/hyprctl dispatch 'hl.dsp.focus({ workspace = "r-1" })'
+    '';
+  in {
+    description = "Touchscreen swipe gestures (lisgd) for workspace switching";
+    wantedBy = [ "hyprland-session.target" ];
+    unitConfig.ConditionEnvironment = "WAYLAND_DISPLAY";
+    path = with pkgs; [ lisgd hyprland systemd coreutils gnugrep ];
+    serviceConfig = {
+      ExecStart = pkgs.writeShellScript "x13s-touch-gestures" ''
+        set -euo pipefail
+        DEV=""
+        for ev in /dev/input/event*; do
+          if udevadm info -q property -n "$ev" 2>/dev/null | grep -q '^ID_INPUT_TOUCHSCREEN=1$'; then
+            DEV="$ev"
+            break
+          fi
+        done
+        if [ -z "$DEV" ]; then
+          echo "No touchscreen input device found" >&2
+          exit 1
+        fi
+        exec ${pkgs.lisgd}/bin/lisgd -d "$DEV" \
+          -g "3,RL,*,*,R,${wsNext}" \
+          -g "3,LR,*,*,R,${wsPrev}"
+      '';
+      Restart = "on-failure";
+      RestartSec = "2s";
+    };
+  };
+
   systemd.user.services.wallpaper-changer = {
     description = "awww wallpaper rotation daemon for Hyprland";
     wantedBy = [ "hyprland-session.target" ];
@@ -1199,6 +1234,11 @@ EOF
         },
         xwayland = {
             force_zero_scaling = true,
+        },
+        gestures = {
+            workspace_swipe_touch = true,
+            workspace_swipe_create_new = true,
+            workspace_swipe_use_r = true,
         },
     })
 
@@ -1575,6 +1615,7 @@ EOF
     bluez
     pulseaudio
     x13sMuteToggle
+    lisgd
     fprintd
     i2c-tools
     libgpiod
