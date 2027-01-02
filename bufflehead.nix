@@ -1471,7 +1471,7 @@
               widget = {
                 type = "glances";
                 url = "http://127.0.0.1:61208";
-                version = 4;
+                version = 5;
                 metric = "info";
               };
             };
