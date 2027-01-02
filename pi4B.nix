@@ -146,23 +146,23 @@ let
   '';
 
   # Multi-mode homenet kiosk launcher for Chromium on Wayland
-  # Uses persistent Chromium (--remote-debugging-port=9222) with 5 pre-opened tabs
+  # Uses persistent Chromium (--remote-debugging-port=9222) with 6 pre-opened/lazy tabs
   # so swiping switches tabs instantly without killing/flashing the browser.
   launch-kiosk = pkgs.writeShellScriptBin "launch-kiosk" ''
     STATE_FILE="/tmp/kiosk-mode"
-    MAX_MODE=5
+    MAX_MODE=6
     CUR=$(cat "$STATE_FILE" 2>/dev/null || echo 1)
 
     case "''${1:-1}" in
       next) MODE=$(( CUR % MAX_MODE + 1 )) ;;
       prev) MODE=$(( (CUR - 2 + MAX_MODE) % MAX_MODE + 1 )) ;;
-      [1-5]) MODE="$1" ;;
+      [1-6]) MODE="$1" ;;
       *) MODE=1 ;;
     esac
 
     echo "$MODE" > "$STATE_FILE"
 
-    # All 5 modes = persistent Chromium tabs on Sway workspace 1
+    # All 6 modes = persistent Chromium tabs on Sway workspace 1
     # Mode 2 is porthole-tv (lightweight Go + mpv backend at 127.0.0.1:8097),
     # replacing the ~1.35 GB QtWebEngine jellyfin-desktop process.
     ${pkgs.procps}/bin/pkill -x mpv 2>/dev/null || true
@@ -222,8 +222,9 @@ let
       case "$MODE" in
         1) MATCH="dash.home.arpa";   URL="https://dash.home.arpa" ;;
         2) MATCH="127.0.0.1:8097";   URL="http://127.0.0.1:8097" ;;
-        4) MATCH="yang.home.arpa";   URL="https://yang.home.arpa" ;;
-        5) MATCH="status.home.arpa"; URL="https://status.home.arpa/status/homenet" ;;
+        4) MATCH="tunes.home.arpa";  URL="https://tunes.home.arpa" ;;
+        5) MATCH="yang.home.arpa";   URL="https://yang.home.arpa" ;;
+        6) MATCH="status.home.arpa"; URL="https://status.home.arpa/status/homenet" ;;
       esac
     fi
 
@@ -366,6 +367,7 @@ in
     bindsym $mod+3 exec ${launch-kiosk}/bin/launch-kiosk 3
     bindsym $mod+4 exec ${launch-kiosk}/bin/launch-kiosk 4
     bindsym $mod+5 exec ${launch-kiosk}/bin/launch-kiosk 5
+    bindsym $mod+6 exec ${launch-kiosk}/bin/launch-kiosk 6
 
     # Debugging / Shell Shortcuts
     bindsym $mod+Return exec ${pkgs.foot}/bin/foot
@@ -412,6 +414,7 @@ in
         "custom/dash",
         "custom/tv",
         "custom/toons",
+        "custom/tunes",
         "custom/ai",
         "custom/status"
       ],
@@ -429,13 +432,17 @@ in
         "format": "Toons",
         "on-click": "${launch-kiosk}/bin/launch-kiosk 3"
       },
+      "custom/tunes": {
+        "format": "Tunes",
+        "on-click": "${launch-kiosk}/bin/launch-kiosk 4"
+      },
       "custom/ai": {
         "format": "AI",
-        "on-click": "${launch-kiosk}/bin/launch-kiosk 4"
+        "on-click": "${launch-kiosk}/bin/launch-kiosk 5"
       },
       "custom/status": {
         "format": "Status",
-        "on-click": "${launch-kiosk}/bin/launch-kiosk 5"
+        "on-click": "${launch-kiosk}/bin/launch-kiosk 6"
       },
       "clock": {
         "format": "{:%a %b %d  %I:%M %p}"
@@ -476,8 +483,8 @@ in
       background: #111318;
       color: #e6e9ef;
     }
-    #custom-dash, #custom-tv, #custom-toons, #custom-ai, #custom-status, #custom-voldown, #wireplumber, #custom-volup, #custom-term, #custom-osk {
-      padding: 4px 10px;
+    #custom-dash, #custom-tv, #custom-toons, #custom-tunes, #custom-ai, #custom-status, #custom-voldown, #wireplumber, #custom-volup, #custom-term, #custom-osk {
+      padding: 4px 9px;
       margin: 3px 2px;
       background: #232834;
       color: #e6e9ef;
@@ -485,6 +492,10 @@ in
     #custom-toons {
       background: #3d2e14;
       color: #f5b841;
+    }
+    #custom-tunes {
+      background: #0f2c42;
+      color: #38bdf8;
     }
     #custom-osk {
       font-size: 16px;

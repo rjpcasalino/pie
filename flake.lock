@@ -131,11 +131,11 @@
     "forever-tunes": {
       "flake": false,
       "locked": {
-        "lastModified": 1798921561,
-        "narHash": "sha256-4kdmifAXljn+vwvSFCyVmY85OuyG/E4IWhUJTJwKxxQ=",
+        "lastModified": 1798923149,
+        "narHash": "sha256-XhbduuTb/quuGfxjcrwiagRE0MS13a1Z8Rfq2aPkbME=",
         "ref": "main",
-        "rev": "60c7484ed0f149fa0ad814a7fd4abc6ef65de870",
-        "revCount": 7,
+        "rev": "e25c27ea27b6aba00df27fa45abda1ed9d40f12c",
+        "revCount": 8,
         "type": "git",
         "url": "ssh://forgejo@git.home.arpa/rjpc/forever-tunes.git"
       },
