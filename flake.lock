@@ -114,11 +114,11 @@
     "forever-toons": {
       "flake": false,
       "locked": {
-        "lastModified": 1798642581,
-        "narHash": "sha256-F9hQawgGaxDMlvCqyPQCaydHqltGXZjZ2BAGkYYK/fA=",
+        "lastModified": 1798901806,
+        "narHash": "sha256-2DDkiGlS9s2xGl7e/fNZyeY8jCLj2g63TWPWf1TTTcE=",
         "ref": "main",
-        "rev": "c0e4b8d9c2e0a3f642b4134defbbc494747127cf",
-        "revCount": 19,
+        "rev": "f97e0b879d808d9a9f7c01bb831846ac70fb4eec",
+        "revCount": 20,
         "type": "git",
         "url": "ssh://forgejo@git.home.arpa/rjpc/forever-toons.git"
       },

@@ -306,7 +306,7 @@
       TOONS_DATA_DIR = "/var/lib/forever-toons";
       TOONS_HLS_DIR = "/run/forever-toons/hls";
       TOONS_VAULT_DIR = "/mnt/nvme-dvr/Toons";
-      TOONS_SCAN_DIRS = "/mnt/mybook/media/TV/Looney Tunes (1930),/mnt/mybook/media/TV/Tiny Toon Adventures (1990),/mnt/mybook/media/TV/Rocko's Modern Life (1993),/mnt/mybook/media/TV/Jonny Quest (1964),/mnt/mybook/media/TV/Robotech (1985),/mnt/mybook/media/TV/Macross Plus (1994),/mnt/nvme-dvr/Toons,/mnt/mybook/media/Toons";
+      TOONS_SCAN_DIRS = "/mnt/mybook/media/TV/Looney Tunes (1930),/mnt/mybook/media/TV/Tiny Toon Adventures (1990),/mnt/mybook/media/TV/Rocko's Modern Life (1993),/mnt/mybook/media/TV/Jonny Quest (1964),/mnt/mybook/media/TV/The Real Adventures of Jonny Quest (1996),/mnt/mybook/media/TV/Robotech (1985),/mnt/mybook/media/TV/Macross Plus (1994),/mnt/nvme-dvr/Toons,/mnt/mybook/media/Toons";
       TOONS_FFMPEG = "${pkgs.jellyfin-ffmpeg}/bin/ffmpeg";
       TOONS_FFPROBE = "${pkgs.jellyfin-ffmpeg}/bin/ffprobe";
       TOONS_VISION_URL = "http://yang.home.arpa:11434";
