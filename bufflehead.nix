@@ -960,6 +960,12 @@
         handle /steward/* {
           reverse_proxy 127.0.0.1:61216
         }
+        handle /ssh {
+          redir /ssh/ 308
+        }
+        handle_path /ssh/* {
+          reverse_proxy 127.0.0.1:7681
+        }
         handle {
           reverse_proxy 127.0.0.1:8082
         }
@@ -1258,6 +1264,7 @@
             "Fire TV Omni (Living Room)" = {
               icon = "mdi-television-#38bdf8";
               href = "https://dash.home.arpa/tv/?id=firetv";
+              target = "_self";
               description = "192.168.12.15 · Click for remote, HDMI & screen peek";
               widget = {
                 type = "customapi";
@@ -1276,6 +1283,7 @@
             "Samsung Q60 55\" (Bonus Room)" = {
               icon = "mdi-television-classic-#fb923c";
               href = "https://dash.home.arpa/tv/?id=samsung_q60";
+              target = "_self";
               description = "192.168.14.80 via rexII · Click for WoL, apps & remote";
               widget = {
                 type = "customapi";
@@ -1294,6 +1302,7 @@
             "Samsung M7 32\" (Smart Monitor)" = {
               icon = "mdi-monitor-#a78bfa";
               href = "https://dash.home.arpa/tv/?id=samsung_m7";
+              target = "_self";
               description = "192.168.12.44 · Click for WoL, apps & remote";
               widget = {
                 type = "customapi";
@@ -1312,6 +1321,7 @@
             "Porthole 7\" TV (Pi Kiosk)" = {
               icon = "mdi-tablet-#4ade80";
               href = "https://dash.home.arpa/tv/?id=porthole";
+              target = "_self";
               description = "192.168.12.138 · Click to switch mode, tune or record";
               widget = {
                 type = "customapi";
@@ -1330,6 +1340,7 @@
             "Marantz NR1510 (zits AVR)" = {
               icon = "mdi-amplifier-#fbbf24";
               href = "https://dash.home.arpa/tv/?id=marantz";
+              target = "_self";
               description = "192.168.12.2 (Wired) · Click for Forever Tunes, volume & input";
               widget = {
                 type = "customapi";
@@ -1366,6 +1377,7 @@
             "Antigravity Sessions" = {
               icon = "mdi-robot-outline";
               href = "https://dash.home.arpa/sessions/";
+              target = "_self";
               description = "Cross-node AGY sessions (zits & arty) — click to browse & resume";
               widget = {
                 type = "customapi";
@@ -1467,7 +1479,8 @@
           {
             "bufflehead (NUC8)" = {
               icon = "mdi-server-network-#38bdf8";
-              href = "https://ssh.home.arpa/?arg=bufflehead";
+              href = "/ssh/?arg=bufflehead";
+              target = "_self";
               widget = {
                 type = "glances";
                 url = "http://127.0.0.1:61208";
@@ -1479,7 +1492,8 @@
           {
             "zits (Workstation)" = {
               icon = "nixos.png";
-              href = "https://ssh.home.arpa/?arg=zits";
+              href = "/ssh/?arg=zits";
+              target = "_self";
               widget = {
                 type = "glances";
                 url = "http://zits.home.arpa:61208";
@@ -1491,7 +1505,8 @@
           {
             "porthole (Pi 4B)" = {
               icon = "mdi-television-classic-#a78bfa";
-              href = "https://ssh.home.arpa/?arg=porthole";
+              href = "/ssh/?arg=porthole";
+              target = "_self";
               widget = {
                 type = "glances";
                 url = "http://192.168.12.138:61208";
@@ -1503,7 +1518,8 @@
           {
             "YANG (AI Host)" = {
               icon = "mdi-brain-#f472b6";
-              href = "https://ssh.home.arpa/?arg=yang";
+              href = "/ssh/?arg=yang";
+              target = "_self";
               widget = {
                 type = "glances";
                 url = "http://192.168.12.69:61208";
@@ -1515,7 +1531,8 @@
           {
             "rexII (OrangePi Zero2)" = {
               icon = "mdi-router-wireless-#fb923c";
-              href = "https://ssh.home.arpa/?arg=rexii";
+              href = "/ssh/?arg=rexii";
+              target = "_self";
               widget = {
                 type = "glances";
                 url = "http://192.168.12.72:61208";
@@ -1527,7 +1544,8 @@
           {
             "rock (OpenBSD)" = {
               icon = "si-openbsd-#F2CA30";
-              href = "https://ssh.home.arpa/?arg=rock";
+              href = "/ssh/?arg=rock";
+              target = "_self";
               widget = {
                 type = "glances";
                 url = "http://192.168.12.80:61208";
@@ -1539,7 +1557,8 @@
           {
             "nintendo (TV Pi)" = {
               icon = "mdi-antenna-#4ade80";
-              href = "https://ssh.home.arpa/?arg=nintendo";
+              href = "/ssh/?arg=nintendo";
+              target = "_self";
               widget = {
                 type = "glances";
                 url = "http://192.168.12.92:61208";
@@ -1551,7 +1570,8 @@
           {
             "glance (E-Ink Pi)" = {
               icon = "mdi-tablet-dashboard-#e2e8f0";
-              href = "https://ssh.home.arpa/?arg=glance";
+              href = "/ssh/?arg=glance";
+              target = "_self";
               widget = {
                 type = "glances";
                 url = "http://glance.home.arpa:61208";
@@ -1563,7 +1583,8 @@
           {
             "bt (BT Radar Pi)" = {
               icon = "mdi-bluetooth-#38bdf8";
-              href = "https://ssh.home.arpa/?arg=bt";
+              href = "/ssh/?arg=bt";
+              target = "_self";
               widget = {
                 type = "glances";
                 url = "http://192.168.12.103:61208";
@@ -1579,7 +1600,8 @@
           {
             "arcade (Dual-Homed Bridge)" = {
               icon = "mdi-bridge-#38bdf8";
-              href = "https://ssh.home.arpa/?arg=arcade";
+              href = "/ssh/?arg=arcade";
+              target = "_self";
               description = "OrangePi Zero2 · 192.168.12.178 ↔ 192.168.8.143";
               widget = {
                 type = "glances";
@@ -1592,7 +1614,8 @@
           {
             "rex (1AngryPerson Node)" = {
               icon = "mdi-raspberry-pi-#f43f5e";
-              href = "https://ssh.home.arpa/?arg=rex";
+              href = "/ssh/?arg=rex";
+              target = "_self";
               description = "Pi 3B · 192.168.12.150 · 1AngryPerson & BT Satellite";
               widget = {
                 type = "glances";
@@ -1815,9 +1838,10 @@
             };
           }
           panel.classList.remove("minimized");
+          const frameUrl = normalizeSshSrc(url);
           document.getElementById("homenet-ssh-title").textContent = "SSH · " + host;
-          document.getElementById("homenet-ssh-pop").onclick = () => window.open(url, "_blank");
-          document.getElementById("homenet-ssh-frame").src = url;
+          document.getElementById("homenet-ssh-pop").onclick = () => window.open("https://ssh.home.arpa/?arg=" + encodeURIComponent(host), "_blank_force");
+          document.getElementById("homenet-ssh-frame").src = frameUrl;
         }
 
         function openTvPanel(url) {
@@ -1883,24 +1907,83 @@
           document.getElementById("homenet-tv-title").textContent = isSess
             ? "Antigravity Sessions · zits & arty"
             : ("TV · " + (labels[id] || id));
-          document.getElementById("homenet-tv-pop").onclick = () => window.open(url, "_blank");
+          document.getElementById("homenet-tv-pop").onclick = () => window.open(url, "_blank_force");
           document.getElementById("homenet-tv-frame").src = url;
         }
 
+        function isSshUrl(rawUrl) {
+          try {
+            const p = new URL(rawUrl, window.location.href);
+            return p.hostname === "ssh.home.arpa" || p.pathname === "/ssh" || p.pathname.startsWith("/ssh/");
+          } catch (_) {
+            return false;
+          }
+        }
+
+        function isTvOrSessUrl(rawUrl) {
+          try {
+            const p = new URL(rawUrl, window.location.href);
+            if (!["dash.home.arpa", "home.home.arpa", window.location.hostname].includes(p.hostname)) return false;
+            return p.pathname === "/tv" || p.pathname.startsWith("/tv/") || p.pathname.startsWith("/sessions");
+          } catch (_) {
+            return false;
+          }
+        }
+
+        function normalizeSshSrc(rawUrl) {
+          const p = new URL(rawUrl, window.location.href);
+          const host = p.searchParams.get("arg") || "bufflehead";
+          if (["dash.home.arpa", "home.home.arpa"].includes(window.location.hostname)) {
+            return window.location.origin + "/ssh/?arg=" + encodeURIComponent(host);
+          }
+          return "https://ssh.home.arpa/?arg=" + encodeURIComponent(host);
+        }
+
+        function rewriteFloatingAnchors(root) {
+          if (!root || !root.querySelectorAll) return;
+          root.querySelectorAll("a[href]").forEach((a) => {
+            if (isSshUrl(a.href) || isTvOrSessUrl(a.href)) {
+              a.setAttribute("target", "_self");
+              a.dataset.floatingPanel = "1";
+            }
+          });
+        }
+
+        if (document.body) rewriteFloatingAnchors(document);
+        const mo = new MutationObserver((muts) => {
+          for (const m of muts) {
+            for (const n of m.addedNodes) {
+              if (n.nodeType === 1) rewriteFloatingAnchors(n);
+            }
+          }
+        });
+        mo.observe(document.documentElement, { childList: true, subtree: true });
+
+        const origOpen = window.open;
+        window.open = function (url, target, features) {
+          if (url && target !== "_blank_force") {
+            if (isSshUrl(url)) {
+              openTerminal(url);
+              return null;
+            }
+            if (isTvOrSessUrl(url)) {
+              openTvPanel(url);
+              return null;
+            }
+          }
+          return origOpen.call(window, url, target === "_blank_force" ? "_blank" : target, features);
+        };
+
         document.addEventListener("click", (e) => {
           if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
-          const a = e.target.closest && e.target.closest("a[href]");
+          const el = e.target && e.target.nodeType === 1 ? e.target : (e.target && e.target.parentElement);
+          const a = el && el.closest ? el.closest("a[href]") : null;
           if (!a) return;
-          if (a.href.startsWith("https://ssh.home.arpa")) {
+          if (isSshUrl(a.href)) {
             e.preventDefault();
             e.stopPropagation();
             openTerminal(a.href);
-          } else if (
-            a.href.startsWith("https://dash.home.arpa/tv/") ||
-            a.href.startsWith("https://home.home.arpa/tv/") ||
-            a.href.startsWith("https://dash.home.arpa/sessions") ||
-            a.href.startsWith("https://home.home.arpa/sessions")
-          ) {
+          } else if (isTvOrSessUrl(a.href)) {
             e.preventDefault();
             e.stopPropagation();
             openTvPanel(a.href);
@@ -1909,6 +1992,15 @@
       })();
     '';
   };
+
+  # Automatically restart Homepage whenever its declarative YAML/JS/CSS files change on nixos-rebuild switch
+  systemd.services.homepage-dashboard.restartTriggers = [
+    config.environment.etc."homepage-dashboard/services.yaml".source
+    config.environment.etc."homepage-dashboard/settings.yaml".source
+    config.environment.etc."homepage-dashboard/widgets.yaml".source
+    config.environment.etc."homepage-dashboard/custom.js".source
+    config.environment.etc."homepage-dashboard/custom.css".source
+  ];
 
   # TV & AVR Live Status + Remote Control Service (https://dash.home.arpa/tv/)
   systemd.services.tv-control = let
