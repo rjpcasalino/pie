@@ -1,13 +1,114 @@
 { pkgs, lib, ... }:
 
 let
+  # WastelandSYS/systempi realtime terminal dashboard + mainline /sys vcgencmd shim (matching glance.nix)
+  systempiPython = pkgs.python3.withPackages (ps: with ps; [
+    psutil
+  ]);
+  vcgencmdShim = pkgs.writeShellScriptBin "vcgencmd" ''
+    case "$1" in
+      measure_temp)
+        t=$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null || echo 0)
+        awk -v t="$t" 'BEGIN { printf "temp=%.1f\047C\n", t/1000 }'
+        ;;
+      measure_clock)
+        f=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq 2>/dev/null || echo 1500000)
+        echo "frequency(48)=$((f * 1000))"
+        ;;
+      get_throttled)
+        echo "throttled=0x0"
+        ;;
+      measure_volts)
+        echo "volt=1.2000V"
+        ;;
+      *)
+        exit 1
+        ;;
+    esac
+  '';
+  systempiBin = pkgs.writeShellScriptBin "systempi" ''
+    export PATH="${vcgencmdShim}/bin:$PATH"
+    exec ${systempiPython}/bin/python3 ${./glance/systempi.py} "$@"
+  '';
+
+  # Patched wvkbd 0.21.1 fixing two upstream Wayland zwp_input_method_v2 protocol bugs under `--auto`:
+  #   1. Upstream `im_activate` / `im_deactivate` immediately call `show()` / `hide()` instead of
+  #      latching pending state until `zwp_input_method_v2::done`. Because `show()` performs two
+  #      nested `wl_display_roundtrip()` calls inside `refresh_available_dimension()`, Wayland
+  #      re-entrantly dispatches `im_deactivate()` mid-`show()` before `layer_surface` is assigned—
+  #      so `hide()` sees `layer_surface == NULL`, returns early, and leaves the keyboard stuck open!
+  #   2. `--auto` didn't default `hidden = true`, causing the keyboard to pop up unconditionally at boot.
+  wvkbdFixed = pkgs.wvkbd.overrideAttrs (old: {
+    postPatch = (old.postPatch or "") + ''
+      ${pkgs.python3.interpreter} - <<'PY'
+      from pathlib import Path
+      p = Path("main.c")
+      s = p.read_text()
+
+      old_im = """void
+      im_activate(void *data, struct zwp_input_method_v2 *zwp_input_method_v2)
+      {
+          show();
+      }
+
+      void
+      im_deactivate(void *data, struct zwp_input_method_v2 *zwp_input_method_v2)
+      {
+          hide();
+      }"""
+      old_im = "\n".join(ln[6:] if ln.startswith("      ") else ln for ln in old_im.splitlines())
+
+      new_im = """static bool im_pending_active = false;
+      static bool im_current_active = false;
+
+      void
+      im_activate(void *data, struct zwp_input_method_v2 *zwp_input_method_v2)
+      {
+          im_pending_active = true;
+      }
+
+      void
+      im_deactivate(void *data, struct zwp_input_method_v2 *zwp_input_method_v2)
+      {
+          im_pending_active = false;
+      }"""
+      new_im = "\n".join(ln[6:] if ln.startswith("      ") else ln for ln in new_im.splitlines())
+      assert old_im in s, "im_activate/im_deactivate block not found in wvkbd main.c"
+      s = s.replace(old_im, new_im, 1)
+
+      old_done = """void
+      im_done(void *data, struct zwp_input_method_v2 *zwp_input_method_v2)
+      {
+      }"""
+      old_done = "\n".join(ln[6:] if ln.startswith("      ") else ln for ln in old_done.splitlines())
+
+      new_done = """void
+      im_done(void *data, struct zwp_input_method_v2 *zwp_input_method_v2)
+      {
+          if (im_pending_active != im_current_active) {
+              im_current_active = im_pending_active;
+              if (im_current_active)
+                  show();
+              else
+                  hide();
+          }
+      }"""
+      new_done = "\n".join(ln[6:] if ln.startswith("      ") else ln for ln in new_done.splitlines())
+      assert old_done in s, "im_done block not found in wvkbd main.c"
+      s = s.replace(old_done, new_done, 1)
+
+      assert "im_auto = true;" in s, "im_auto assignment not found"
+      s = s.replace("im_auto = true;", "im_auto = true;\n            hidden = true;", 1)
+      p.write_text(s)
+      PY
+    '';
+  });
+
   # Self-healing on-screen keyboard controller for Sway/Waybar/lisgd:
-  # - wvkbd 0.21.1 moves SIGRTMIN/SIGUSR1/SIGUSR2 handling to signalfd() (setting SigBlk for 10, 12, 34),
-  #   and only wires those signals when started WITHOUT `--auto`!
-  # - Furthermore, Sway 1.12 starts with SIGPIPE ignored (`SigIgn: 0x1000`), and wvkbd is a single `exec`
-  #   at boot—if it ever exits or fails to start, `pkill` does nothing forever.
-  # - `toggle-osk` starts `wvkbd-mobintl --hidden -L 200 --wayland-layer top` on demand if dead,
-  #   and dispatches `toggle` (-SIGRTMIN), `show` (-SIGUSR2), or `hide` (-SIGUSR1).
+  # - Runs `wvkbdFixed` with BOTH `--hidden --auto` (so tapping any <input>/<textarea> in Chromium
+  #   automatically opens the keyboard and blurring closes it!) AND full `signalfd()` manual control
+  #   (`KB` button in Waybar -> SIGRTMIN toggle, bottom-edge swipe -> SIGUSR2 show, 2-finger down -> SIGUSR1 hide).
+  # - Supervises `wvkbd-mobintl` so if it ever exits, it respawns automatically in <2s.
   toggle-osk = pkgs.writeShellScriptBin "toggle-osk" ''
     export XDG_RUNTIME_DIR="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
     if [ -z "''${WAYLAND_DISPLAY:-}" ]; then
@@ -23,7 +124,7 @@ let
     if [ "$ACTION" = "daemon" ]; then
       while true; do
         if ! ${pkgs.procps}/bin/pgrep -x wvkbd-mobintl >/dev/null 2>&1; then
-          ${pkgs.wvkbd}/bin/wvkbd-mobintl --hidden -L 200 --wayland-layer top >/dev/null 2>&1 || true
+          ${wvkbdFixed}/bin/wvkbd-mobintl --hidden --auto -L 200 --wayland-layer top >/dev/null 2>&1 || true
         fi
         sleep 2
       done
@@ -33,7 +134,7 @@ let
       if [ "$ACTION" = "hide" ]; then
         exit 0
       fi
-      nohup ${pkgs.wvkbd}/bin/wvkbd-mobintl -L 200 --wayland-layer top >/dev/null 2>&1 &
+      nohup ${wvkbdFixed}/bin/wvkbd-mobintl --auto -L 200 --wayland-layer top >/dev/null 2>&1 &
       exit 0
     fi
 
@@ -215,10 +316,12 @@ in
     pulsemixer # Terminal audio mixer to adjust volume/outputs if needed
     wireplumber # PipeWire session manager
     lisgd # Touchscreen edge-swipe gesture daemon
-    wvkbd # Wayland on-screen keyboard
+    wvkbdFixed # Patched Wayland on-screen keyboard (atomic zwp_input_method_v2::done + signalfd)
     waybar # Slim top touch bar for 1-tap mode switching & keyboard toggle
     mpv # Lightweight hardware-accelerated Wayland video player for porthole-tv
     jq # JSON helper for CDP tab switching
+    vcgencmdShim
+    systempiBin # WastelandSYS/systempi terminal dashboard
     launch-kiosk
     toggle-osk
   ];
@@ -279,7 +382,7 @@ in
     for_window [app_id="foot"] floating enable, resize set 800 500, move position center
     # Bare-bones Go + mpv Live TV & Jellyfin backend (127.0.0.1:8097)
     exec /home/rjpc/.local/bin/porthole-tv
-    # Self-healing on-screen keyboard supervisor (--hidden -L 200; wvkbd 0.21.1 ignores SIGRTMIN/SIGUSR1/2 under --auto!)
+    # Self-healing on-screen keyboard supervisor (patched wvkbd 0.21.1 --hidden --auto -L 200: auto-opens on browser inputs + manual KB toggle!)
     exec ${toggle-osk}/bin/toggle-osk daemon
     # Slim top touch bar
     exec ${pkgs.waybar}/bin/waybar -c /etc/waybar/config.jsonc -s /etc/waybar/style.css
