@@ -55,10 +55,10 @@
     # Prevent sd-image-aarch64's console=ttyAMA0 from writing INFO printk lines
     # into the Raspberry Pi Broadcom UART Bluetooth chip during HCI init.
     consoleLogLevel = 1;
+    # Use 6.12 LTS kernel so Raspberry Pi U-Boot doesn't overflow FDT/initrd memory
+    # (generic 6.18 ARM64 kernel Image is 68 MB and causes U-Boot to abort extlinux and fall through to PXE/Ethernet)
+    kernelPackages = lib.mkDefault pkgs.linuxPackages_6_12;
     kernelModules = lib.mkDefault [ "vc4" "v3d" ];
-    # FIXME:
-    # doesn't work...
-    # kernelPackages = pkgs.linuxPackages_rpi3;
     initrd.availableKernelModules = [ "xhci_pci" "usbhid" "usb_storage" ];
     loader = {
       grub.enable = false;
