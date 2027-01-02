@@ -1,6 +1,49 @@
 { pkgs, lib, ... }:
 
 let
+  # Self-healing on-screen keyboard controller for Sway/Waybar/lisgd:
+  # - wvkbd 0.21.1 moves SIGRTMIN/SIGUSR1/SIGUSR2 handling to signalfd() (setting SigBlk for 10, 12, 34),
+  #   and only wires those signals when started WITHOUT `--auto`!
+  # - Furthermore, Sway 1.12 starts with SIGPIPE ignored (`SigIgn: 0x1000`), and wvkbd is a single `exec`
+  #   at boot—if it ever exits or fails to start, `pkill` does nothing forever.
+  # - `toggle-osk` starts `wvkbd-mobintl --hidden -L 200 --wayland-layer top` on demand if dead,
+  #   and dispatches `toggle` (-SIGRTMIN), `show` (-SIGUSR2), or `hide` (-SIGUSR1).
+  toggle-osk = pkgs.writeShellScriptBin "toggle-osk" ''
+    export XDG_RUNTIME_DIR="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+    if [ -z "''${WAYLAND_DISPLAY:-}" ]; then
+      for sock in "$XDG_RUNTIME_DIR"/wayland-*; do
+        case "$sock" in
+          *.lock) ;;
+          *) [ -S "$sock" ] && { export WAYLAND_DISPLAY="$(basename "$sock")"; break; } ;;
+        esac
+      done
+    fi
+
+    ACTION="''${1:-toggle}"
+    if [ "$ACTION" = "daemon" ]; then
+      while true; do
+        if ! ${pkgs.procps}/bin/pgrep -x wvkbd-mobintl >/dev/null 2>&1; then
+          ${pkgs.wvkbd}/bin/wvkbd-mobintl --hidden -L 200 --wayland-layer top >/dev/null 2>&1 || true
+        fi
+        sleep 2
+      done
+    fi
+
+    if ! ${pkgs.procps}/bin/pgrep -x wvkbd-mobintl >/dev/null 2>&1; then
+      if [ "$ACTION" = "hide" ]; then
+        exit 0
+      fi
+      nohup ${pkgs.wvkbd}/bin/wvkbd-mobintl -L 200 --wayland-layer top >/dev/null 2>&1 &
+      exit 0
+    fi
+
+    case "$ACTION" in
+      show)   exec ${pkgs.procps}/bin/pkill -SIGUSR2 -x wvkbd-mobintl ;;
+      hide)   exec ${pkgs.procps}/bin/pkill -SIGUSR1 -x wvkbd-mobintl ;;
+      toggle) exec ${pkgs.procps}/bin/pkill -SIGRTMIN -x wvkbd-mobintl ;;
+    esac
+  '';
+
   # Multi-mode homenet kiosk launcher for Chromium on Wayland
   # Uses persistent Chromium (--remote-debugging-port=9222) with 5 pre-opened tabs
   # so swiping switches tabs instantly without killing/flashing the browser.
@@ -177,6 +220,7 @@ in
     mpv # Lightweight hardware-accelerated Wayland video player for porthole-tv
     jq # JSON helper for CDP tab switching
     launch-kiosk
+    toggle-osk
   ];
 
   environment.sessionVariables = {
@@ -222,7 +266,7 @@ in
 
     # Debugging / Shell Shortcuts
     bindsym $mod+Return exec ${pkgs.foot}/bin/foot
-    bindsym $mod+k exec ${pkgs.procps}/bin/pkill -SIGRTMIN wvkbd-mobintl
+    bindsym $mod+k exec ${toggle-osk}/bin/toggle-osk toggle
     bindsym $mod+q exec ${pkgs.psmisc}/bin/killall chromium
     bindsym $mod+Shift+e exec swaymsg exit
 
@@ -235,8 +279,8 @@ in
     for_window [app_id="foot"] floating enable, resize set 800 500, move position center
     # Bare-bones Go + mpv Live TV & Jellyfin backend (127.0.0.1:8097)
     exec /home/rjpc/.local/bin/porthole-tv
-    # On-screen keyboard (auto-shows on text focus, 200px tall on top layer; also toggled via bar ⌨ button)
-    exec ${pkgs.wvkbd}/bin/wvkbd-mobintl --auto -L 200 --wayland-layer top
+    # Self-healing on-screen keyboard supervisor (--hidden -L 200; wvkbd 0.21.1 ignores SIGRTMIN/SIGUSR1/2 under --auto!)
+    exec ${toggle-osk}/bin/toggle-osk daemon
     # Slim top touch bar
     exec ${pkgs.waybar}/bin/waybar -c /etc/waybar/config.jsonc -s /etc/waybar/style.css
     # Touchscreen swipes:
@@ -248,8 +292,8 @@ in
       -g "1,RL,R,*,R,${launch-kiosk}/bin/launch-kiosk next" \
       -g "2,LR,*,*,R,${launch-kiosk}/bin/launch-kiosk prev" \
       -g "2,RL,*,*,R,${launch-kiosk}/bin/launch-kiosk next" \
-      -g "1,DU,B,*,R,${pkgs.procps}/bin/pkill -SIGUSR2 wvkbd-mobintl" \
-      -g "2,UD,*,*,R,${pkgs.procps}/bin/pkill -SIGUSR1 wvkbd-mobintl"
+      -g "1,DU,B,*,R,${toggle-osk}/bin/toggle-osk show" \
+      -g "2,UD,*,*,R,${toggle-osk}/bin/toggle-osk hide"
     # Auto-start Homenet Dashboard on boot straight from Sway
     exec ${launch-kiosk}/bin/launch-kiosk 1
   '';
@@ -312,7 +356,7 @@ in
       },
       "custom/osk": {
         "format": "KB",
-        "on-click": "${pkgs.procps}/bin/pkill -SIGRTMIN wvkbd-mobintl"
+        "on-click": "${toggle-osk}/bin/toggle-osk toggle"
       }
     }
   '';
